@@ -2826,6 +2826,45 @@ func TestCorrectness_FlushAll(t *testing.T) {
 	}
 }
 
+func TestCorrectness_FlushKeyspace(t *testing.T) {
+	addr, cleanup := startRedisTestServer(t)
+	defer cleanup()
+	c := newRedisClient(t, addr)
+	defer c.close()
+
+	if got := c.set(effects.ClusterSafetyKey, "safe"); got != "OK" {
+		t.Fatalf("setting the cluster safety key returned %q", got)
+	}
+	for range 2 {
+		if got := c.flushdb(); got != "OK" {
+			t.Fatalf("FLUSHDB returned %q", got)
+		}
+		c.sendCommand("RANDOMKEY")
+		if got := c.readReply(); got != "(nil)" {
+			t.Fatalf("RANDOMKEY after flush returned %q", got)
+		}
+		c.set("new", "value")
+		if got := c.dbsize(); got != 1 {
+			t.Fatalf("DBSIZE after SET returned %d", got)
+		}
+		if got := c.keys("*"); got != "new" {
+			t.Fatalf("KEYS returned %q", got)
+		}
+		c.sendCommand("SCAN", "0")
+		if got := c.readReply(); got != "0,new" {
+			t.Fatalf("SCAN returned %q", got)
+		}
+		c.sendCommand("RANDOMKEY")
+		if got := c.readReply(); got != "new" {
+			t.Fatalf("RANDOMKEY returned %q", got)
+		}
+		c.sendCommand("INFO", "KEYSPACE")
+		if got := c.readReply(); !strings.Contains(got, "db0:keys=1,") {
+			t.Fatalf("INFO KEYSPACE returned %q", got)
+		}
+	}
+}
+
 func TestCorrectness_FlushDB_ThenReuse(t *testing.T) {
 	addr, cleanup := startRedisTestServerWithEffects(t)
 	defer cleanup()

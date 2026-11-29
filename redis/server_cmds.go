@@ -24,6 +24,7 @@ import (
 	"math/rand"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -223,7 +224,7 @@ func (h *Handler) buildInfoString(args [][]byte) string {
 		info.WriteString("# Keyspace\r\n")
 
 		if h.engine != nil {
-			keyCount := h.engine.KeyCount()
+			keyCount := h.databaseSize()
 			if keyCount > 0 {
 				fmt.Fprintf(&info, "db0:keys=%d,expires=0,avg_ttl=0\r\n", keyCount)
 			}
@@ -248,12 +249,26 @@ func formatBytes(b uint64) string {
 	return fmt.Sprintf("%.2f%cB", float64(b)/float64(div), "KMGTPE"[exp])
 }
 
-func (h *Handler) handleDBSize(w *shared.Writer) {
-	if h.engine != nil {
-		w.WriteInteger(h.engine.KeyCount())
-	} else {
-		w.WriteInteger(0)
+func (h *Handler) databaseSize() int64 {
+	if h.engine == nil {
+		return 0
 	}
+
+	count := h.engine.KeyCount()
+	// ScanKeys starts strictly after its cursor. Start before the colon so
+	// the prefix itself is included, then stop after the reserved namespace.
+	h.engine.ScanKeys(strings.TrimSuffix(systemKeyPrefix, ":"), "*", func(key string) bool {
+		if isSystemKey(key) {
+			count--
+			return true
+		}
+		return key < systemKeyPrefix
+	})
+	return max(0, count)
+}
+
+func (h *Handler) handleDBSize(w *shared.Writer) {
+	w.WriteInteger(h.databaseSize())
 }
 
 func (h *Handler) emitFlushEffect(cmd *shared.Command) error {
@@ -319,7 +334,7 @@ func (h *Handler) handleKeys(cmd *shared.Command, w *shared.Writer) {
 		return
 	}
 	// KEYS is inherently O(N); snapshot for consistency then match
-	keys := h.engine.MatchKeys(pattern)
+	keys := slices.DeleteFunc(h.engine.MatchKeys(pattern), isSystemKey)
 	w.WriteArray(len(keys))
 
 	for _, key := range keys {
@@ -340,7 +355,7 @@ func (h *Handler) handleRandomKey(cmd *shared.Command, w *shared.Writer) {
 		return
 	}
 
-	count := int(h.engine.KeyCount())
+	count := int(h.databaseSize())
 	if count == 0 {
 		w.WriteNullBulkString()
 
@@ -351,6 +366,9 @@ func (h *Handler) handleRandomKey(cmd *shared.Command, w *shared.Writer) {
 	i := 0
 
 	h.engine.ScanKeys("", "*", func(key string) bool {
+		if isSystemKey(key) {
+			return true
+		}
 		if i == target {
 			w.WriteBulkStringStr(key)
 
@@ -414,6 +432,9 @@ func (h *Handler) handleScan(cmd *shared.Command, w *shared.Writer) {
 	batch := make([]string, 0, count)
 
 	h.engine.ScanKeys(after, pattern, func(key string) bool {
+		if isSystemKey(key) {
+			return true
+		}
 		batch = append(batch, key)
 
 		return len(batch) < count
