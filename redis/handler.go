@@ -28,6 +28,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/swytchdb/engine/beacon"
 	"github.com/swytchdb/engine/cache"
 	pb "github.com/swytchdb/engine/cluster/proto"
 	"github.com/swytchdb/engine/effects"
@@ -230,6 +231,26 @@ func (h *Handler) GetCacheBytes() int64 {
 	}
 
 	return h.engine.EffectCache().Bytes()
+}
+
+const systemKeyPrefix = "__swytch:"
+
+func isSystemKey(key string) bool {
+	return strings.HasPrefix(key, systemKeyPrefix)
+}
+
+// Safety policies are editable. Membership maintenance removes individual hash fields.
+func protectedWriteKey(cmd shared.CommandType, keys []string) string {
+	for _, key := range keys {
+		if !isSystemKey(key) || key == effects.ClusterSafetyKey || key == effects.KeySafetyKey {
+			continue
+		}
+		if key == beacon.MembershipKey && cmd == shared.CmdHDel {
+			continue
+		}
+		return key
+	}
+	return ""
 }
 
 // GetItemCount returns the number of keys resident in the index — the set
@@ -564,14 +585,10 @@ func (h *Handler) ExecuteInto(cmd *shared.Command, w *shared.Writer, conn *share
 		}
 	}
 
-	// Safety policies are editable engine keys; other internal keys remain reserved.
-	if valid && entry.Flags&shared.FlagWrite != 0 && len(keys) > 0 {
-		for _, key := range keys {
-			if strings.HasPrefix(key, "__swytch:") && key != effects.ClusterSafetyKey && key != effects.KeySafetyKey {
-				w.WriteError("ERR cannot write to internal key '" + key + "'")
-
-				return
-			}
+	if valid && entry.Flags&shared.FlagWrite != 0 {
+		if key := protectedWriteKey(cmd.Type, keys); key != "" {
+			w.WriteError("ERR cannot write to internal key '" + key + "'")
+			return
 		}
 	}
 
@@ -950,16 +967,18 @@ func (h *Handler) queueCommand(cmd *shared.Command, w *shared.Writer, conn *shar
 					return
 				}
 			}
-
-			if isWrite && strings.HasPrefix(key, "__swytch:") && key != effects.ClusterSafetyKey && key != effects.KeySafetyKey {
-				conn.TxnAborted = true
-
-				w.WriteError("ERR cannot write to internal key '" + key + "'")
-
-				return
-			}
 		}
+	}
 
+	if entry.Flags&shared.FlagWrite != 0 {
+		if key := protectedWriteKey(cmd.Type, keys); key != "" {
+			conn.TxnAborted = true
+			w.WriteError("ERR cannot write to internal key '" + key + "'")
+			return
+		}
+	}
+
+	if conn.SSITransaction {
 		start := w.Buffer().Len()
 
 		runner()
