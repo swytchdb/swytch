@@ -30,7 +30,7 @@
 
             src = self;
 
-            vendorHash = "sha256-XooQRoNC2DfcaJX/O3EPPk+uZ0y7vlbLH+Co5FUT6uM=";
+            vendorHash = "sha256-0c08W0KHU7ohnlgB4DRdaK3UMCc9cbuqPXIAsRRNymI=";
             __structuredAttrs = true;
             subPackages = [ "." ];
             env.CGO_ENABLED = "0";
