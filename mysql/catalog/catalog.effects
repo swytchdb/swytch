@@ -1,0 +1,94 @@
+// The persistent catalog of the MySQL adapter. Each record lives at its own internal address; sub-records (columns,
+// indexes, checks, foreign keys) are bound beneath their table under "columns/<id>", "indexes/<id>", "checks/<id>"
+// and "foreignKeys/<id>", in the order the table's lists give.
+
+// A database. Address: InternalKey(root, "db/" + id).
+type Database {
+    name: string
+    collation: string
+}
+
+// A table's head. Address: InternalKey(root, "t/" + id).
+type Table {
+    name: string
+    database: string
+    // kind: 0 = base table, 1 = hidden auxiliary table (FULLTEXT), which name resolution finds but enumeration skips.
+    kind: uint8
+    // version increases with every change to the definition. Rows record the version they were written under.
+    version: int64
+    nextColumn: uint32
+    nextIndex: uint32
+    nextConstraint: uint32
+    // columns lists column IDs in ordinal order.
+    columns: list<string>
+    // primaryKey lists the primary key's column IDs; empty for a keyless table.
+    primaryKey: list<string>
+    primaryPrefixes: list<int64>
+    indexes: list<string>
+    checks: list<string>
+    foreignKeys: list<string>
+    collation: string
+    comment: string
+}
+
+// A column. A column ID's stored representation never changes; a change of representation gives a new ID.
+type Column {
+    name: string
+    sqlType: string
+    nullable: bool
+    hasDefault: bool
+    defaultExpr: string
+    defaultLiteral: bool
+    onUpdate: string
+    generated: string
+    virtual: bool
+    autoIncrement: bool
+    comment: string
+    // since is the table version that added the column.
+    since: int64
+}
+
+type Index {
+    name: string
+    unique: bool
+    // kind: 0 = BTREE, 1 = FULLTEXT, 2 = SPATIAL, 3 = VECTOR.
+    kind: uint8
+    columns: list<string>
+    prefixes: list<int64>
+    comment: string
+    // fulltext names the auxiliary tables of a FULLTEXT index.
+    fulltext: map<string, string>
+}
+
+type Check {
+    name: string
+    expression: string
+    enforced: bool
+}
+
+type ForeignKey {
+    name: string
+    columns: list<string>
+    parentDatabase: string
+    parentTable: string
+    parentColumns: list<string>
+    onUpdate: string
+    onDelete: string
+    resolved: bool
+}
+
+// A stored definition: a view, trigger, procedure, function or event. Address: InternalKey(database, "def/" + id).
+type Definition {
+    // kind: 0 = view, 1 = trigger, 2 = procedure, 3 = function, 4 = event.
+    kind: uint8
+    name: string
+    // text is the CREATE statement, or for a view its SELECT.
+    text: string
+    // create is the view's CREATE VIEW statement.
+    create: string
+    sqlMode: string
+    createdAt: int64
+    modifiedAt: int64
+    lastExecuted: int64
+    timezone: string
+}
