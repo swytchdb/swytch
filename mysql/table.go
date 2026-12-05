@@ -66,7 +66,10 @@ func (t *Table) Partitions(*sql.Context) (sql.PartitionIter, error) {
 
 // PartitionRows implements sql.Table. The scan reads the whole primary interval before returning, so the rows it
 // visits are those that existed when the statement's scan began, whatever the statement writes while it runs.
-func (t *Table) PartitionRows(ctx *sql.Context, _ sql.Partition) (sql.RowIter, error) {
+func (t *Table) PartitionRows(ctx *sql.Context, p sql.Partition) (sql.RowIter, error) {
+	if lp, ok := p.(lookupPartition); ok {
+		return t.lookupRows(ctx, lp.lookup)
+	}
 	var entries []v2.Entry
 	err := t.db.store.inTxn(ctx, false, func(tx *txn, c *effects.Context) error {
 		var err error

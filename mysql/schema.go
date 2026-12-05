@@ -21,10 +21,12 @@ package mysql
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 
 	"github.com/dolthub/go-mysql-server/sql"
 	"github.com/dolthub/go-mysql-server/sql/planbuilder"
+	"github.com/swytchdb/engine/graph"
 
 	"github.com/swytchdb/swytch/mysql/catalog"
 )
@@ -257,3 +259,13 @@ func encodeIndex(ix *catalog.Index, def *indexDef, columnIDs []string) {
 }
 
 func columnID(n uint32) string { return strconv.FormatUint(uint64(n), 36) }
+
+// removeID removes id from a list of sub-record IDs.
+func removeID(l *graph.ListField[string], id string) error {
+	i := slices.Index(l.Values(), id)
+	if i < 0 {
+		return fmt.Errorf("sub-record %s is not listed", id)
+	}
+	l.Remove(i)
+	return nil
+}
