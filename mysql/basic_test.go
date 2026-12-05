@@ -210,3 +210,23 @@ func TestKeylessTable(t *testing.T) {
 	c.exec("UPDATE k SET b = 'z' WHERE a = 2")
 	c.expect("SELECT * FROM k", "[1 x]", "[2 z]")
 }
+
+func TestColumnExpressions(t *testing.T) {
+	s := newTestServer(t)
+	c := s.session()
+	c.exec("CREATE DATABASE db")
+	c.exec("USE db")
+	c.exec(`CREATE TABLE e (
+		id INT PRIMARY KEY,
+		s VARCHAR(10) NOT NULL DEFAULT '',
+		n INT DEFAULT (1 + 1),
+		d INT AS (id * 10) STORED,
+		v INT AS (id + 1) VIRTUAL,
+		u TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP)`)
+	c.exec("INSERT INTO e (id) VALUES (1)")
+	c.expect("SELECT id, s, n, d, v, u IS NOT NULL FROM e", "[1  2 10 2 true]")
+	c.exec("UPDATE e SET id = 3")
+	c.expect("SELECT id, d, v FROM e", "[3 30 4]")
+	c.expect("SELECT COLUMN_NAME, COLUMN_DEFAULT FROM information_schema.COLUMNS WHERE TABLE_NAME = 'e' AND COLUMN_NAME IN ('s', 'u') ORDER BY 1",
+		"[s ]", "[u CURRENT_TIMESTAMP]")
+}

@@ -180,7 +180,7 @@ func (s *Store) createDatabase(c *effects.Context, name string, collation sql.Co
 	if err := emitNodes(c, g, writesOf(addr, insertKind)); err != nil {
 		return err
 	}
-	for _, dir := range []string{tablesAddress(addr), viewsAddress(addr), triggersAddress(addr), proceduresAddress(addr), functionsAddress(addr), eventsAddress(addr)} {
+	for _, dir := range []string{tablesAddress(addr), viewsAddress(addr), triggersAddress(addr), proceduresAddress(addr), functionsAddress(addr), eventsAddress(addr), foreignKeysAddress(addr)} {
 		if err := newDirectory(c, dir); err != nil {
 			return err
 		}

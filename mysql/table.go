@@ -253,3 +253,14 @@ func formatKey(row sql.Row, ordinals []int) string {
 	}
 	return "[" + strings.Join(parts, ",") + "]"
 }
+
+var _ sql.StatisticsTable = (*Table)(nil)
+
+// RowCount implements sql.StatisticsTable. GMS asks for it while planning every statement, where it is not a semantic
+// read, and the engine cannot read without observing what it read (B3 in the design): counting here would make every
+// statement conflict with every writer of the tables it plans over. So no count is known. GMS's MATCH ... AGAINST
+// also uses it, for relevance, which is therefore wrong until a count can be read for planning without observing it.
+func (t *Table) RowCount(*sql.Context) (uint64, bool, error) { return 0, false, nil }
+
+// DataLength implements sql.StatisticsTable.
+func (t *Table) DataLength(*sql.Context) (uint64, error) { return 0, nil }

@@ -57,7 +57,6 @@ type tableDef struct {
 	pkPrefixes    []int64
 	indexes       []*indexDef
 	checks        []sql.CheckDefinition
-	foreignKeys   []sql.ForeignKeyConstraint
 	collation     sql.CollationID
 	comment       string
 	autoIncrement int // ordinal of the AUTO_INCREMENT column, or -1
@@ -77,10 +76,9 @@ type indexDef struct {
 func (d *tableDef) keyless() bool { return len(d.schema.PkOrdinals) == 0 }
 
 // columnSub is the partition of a column's sub-record beneath its table record.
-func columnSub(id string) string     { return "col:" + id }
-func indexSub(id string) string      { return "idx:" + id }
-func checkSub(id string) string      { return "chk:" + id }
-func foreignKeySub(id string) string { return "fk:" + id }
+func columnSub(id string) string { return "col:" + id }
+func indexSub(id string) string  { return "idx:" + id }
+func checkSub(id string) string  { return "chk:" + id }
 
 // decodeTable builds the definition of the table record rec, stored at addr.
 func decodeTable(ctx *sql.Context, addr, dbName string, rec *catalog.Table) (*tableDef, error) {
@@ -150,21 +148,6 @@ func decodeTable(ctx *sql.Context, addr, dbName string, rec *catalog.Table) (*ta
 		c := graphBind(rec, checkSub(id), catalog.CheckType)
 		d.checks = append(d.checks, sql.CheckDefinition{Name: c.Name(), CheckExpression: c.Expression(), Enforced: c.Enforced()})
 	}
-	for _, id := range rec.ForeignKeys().Values() {
-		f := graphBind(rec, foreignKeySub(id), catalog.ForeignKeyType)
-		d.foreignKeys = append(d.foreignKeys, sql.ForeignKeyConstraint{
-			Name:           f.Name(),
-			Database:       dbName,
-			Table:          d.name,
-			Columns:        f.Columns().Values(),
-			ParentDatabase: f.ParentDatabase(),
-			ParentTable:    f.ParentTable(),
-			ParentColumns:  f.ParentColumns().Values(),
-			OnUpdate:       sql.ForeignKeyReferentialAction(f.OnUpdate()),
-			OnDelete:       sql.ForeignKeyReferentialAction(f.OnDelete()),
-			IsResolved:     f.Resolved(),
-		})
-	}
 	return d, nil
 }
 
@@ -188,32 +171,17 @@ func decodeColumn(ctx *sql.Context, table, db string, c *catalog.Column) (*sql.C
 		Comment:        c.Comment(),
 		Virtual:        c.Virtual(),
 	}
+	// Expressions are stored as their text, and GMS resolves them when it plans a statement over the table.
 	if c.HasDefault() {
-		if col.Default, err = parseDefault(ctx, c.DefaultExpr(), typ, c.Nullable()); err != nil {
-			return nil, err
-		}
+		col.Default = sql.NewUnresolvedColumnDefaultValue(c.DefaultExpr())
 	}
 	if e := c.Generated(); e != "" {
-		if col.Generated, err = parseDefault(ctx, e, typ, c.Nullable()); err != nil {
-			return nil, err
-		}
+		col.Generated = sql.NewUnresolvedColumnDefaultValue(e)
 	}
 	if e := c.OnUpdate(); e != "" {
-		if col.OnUpdate, err = parseDefault(ctx, e, typ, c.Nullable()); err != nil {
-			return nil, err
-		}
+		col.OnUpdate = sql.NewUnresolvedColumnDefaultValue(e)
 	}
 	return col, nil
-}
-
-func parseDefault(ctx *sql.Context, expr string, typ sql.Type, nullable bool) (*sql.ColumnDefaultValue, error) {
-	def, err := planbuilder.StringToColumnDefaultValue(ctx, expr)
-	if err != nil {
-		return nil, err
-	}
-	def.OutType = typ
-	def.ReturnNil = nullable
-	return def, nil
 }
 
 // encodeColumn writes a GMS column's definition into its record.

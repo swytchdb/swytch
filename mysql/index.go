@@ -456,6 +456,11 @@ var _ sql.IndexAlterableTable = (*Table)(nil)
 
 // CreateIndex implements sql.IndexAlterableTable. Existing rows are indexed in the same transaction.
 func (t *Table) CreateIndex(ctx *sql.Context, def sql.IndexDef) error {
+	return t.createIndex(ctx, def, nil)
+}
+
+// createIndex adds an index to the table. complete fills in what the index's kind needs beyond its columns.
+func (t *Table) createIndex(ctx *sql.Context, def sql.IndexDef, complete func(c *effects.Context, cur *tableDef, d *indexDef) error) error {
 	return t.db.store.inTxn(ctx, true, func(tx *txn, c *effects.Context) error {
 		cur, err := t.db.store.loadTable(ctx, c, tx.policy, tagTableSchemaWrite, t.def.addr, t.db.Name())
 		if err != nil {
@@ -486,6 +491,11 @@ func (t *Table) CreateIndex(ctx *sql.Context, def sql.IndexDef) error {
 			}
 			d.ordinals = append(d.ordinals, o)
 			d.prefixes = append(d.prefixes, col.Length)
+		}
+		if complete != nil {
+			if err := complete(c, cur, d); err != nil {
+				return err
+			}
 		}
 
 		err = t.db.store.alterTable(ctx, c, tx, cur.addr, t.db.Name(), func(rec *catalog.Table, _ *tableDef) error {

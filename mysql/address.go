@@ -60,6 +60,11 @@ func eventsAddress(db string) string     { return at(db, "events") }
 
 func definitionAddress(db, id string) string { return at(db, "def/"+id) }
 
+// foreignKeysAddress is a database's directory of foreign keys, by folded name.
+func foreignKeysAddress(db string) string { return at(db, "fks") }
+
+func foreignKeyAddress(db, id string) string { return at(db, "fk/"+id) }
+
 func tableAddress(id string) string { return at(rootAddress, "t/"+id) }
 
 // primaryAddress is a table's primary access path: encoded primary key (or row identity) -> row address.

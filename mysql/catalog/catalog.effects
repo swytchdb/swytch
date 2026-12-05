@@ -1,6 +1,6 @@
-// The persistent catalog of the MySQL adapter. Each record lives at its own internal address; sub-records (columns,
-// indexes, checks, foreign keys) are bound beneath their table under "columns/<id>", "indexes/<id>", "checks/<id>"
-// and "foreignKeys/<id>", in the order the table's lists give.
+// The persistent catalog of the MySQL adapter. Each record lives at its own internal address; a table's sub-records
+// (columns, indexes, checks) are bound beneath it under "col:<id>", "idx:<id>" and "chk:<id>", in the order the
+// table's lists give.
 
 // A database. Address: InternalKey(root, "db/" + id).
 type Database {
@@ -26,7 +26,6 @@ type Table {
     primaryPrefixes: list<int64>
     indexes: list<string>
     checks: list<string>
-    foreignKeys: list<string>
     collation: string
     comment: string
 }
@@ -66,8 +65,11 @@ type Check {
     enforced: bool
 }
 
+// A foreign key. Foreign keys belong to their database, as GMS models them: they name their tables, and GMS keeps
+// the names current when tables and columns are renamed. Address: InternalKey(database, "fk/" + id).
 type ForeignKey {
     name: string
+    table: string
     columns: list<string>
     parentDatabase: string
     parentTable: string

@@ -190,16 +190,6 @@ func (v *Table) SetChecks(value *graph.ListField[string]) error {
 	return v.Composite.Set("checks", value)
 }
 
-// ForeignKeys returns the retained runtime value; edits participate in this composite.
-func (v *Table) ForeignKeys() *graph.ListField[string] {
-	return graph.Bind(&v.Composite, "foreignKeys", graph.ListType(graph.StringCodec))
-}
-
-// SetForeignKeys composes a standalone value, retaining its identity and pending edits.
-func (v *Table) SetForeignKeys(value *graph.ListField[string]) error {
-	return v.Composite.Set("foreignKeys", value)
-}
-
 // CollationValue returns the standard runtime value for this field.
 func (v *Table) CollationValue() *graph.String {
 	return graph.Bind(&v.Composite, "collation", graph.StringType)
@@ -535,6 +525,17 @@ func (v *ForeignKey) Name() string { return v.NameValue().Value() }
 
 // SetName queues a replace operation and returns the same composite.
 func (v *ForeignKey) SetName(value string) *ForeignKey { v.NameValue().Set(value); return v }
+
+// TableValue returns the standard runtime value for this field.
+func (v *ForeignKey) TableValue() *graph.String {
+	return graph.Bind(&v.Composite, "table", graph.StringType)
+}
+
+// Table materializes the current local value.
+func (v *ForeignKey) Table() string { return v.TableValue().Value() }
+
+// SetTable queues a replace operation and returns the same composite.
+func (v *ForeignKey) SetTable(value string) *ForeignKey { v.TableValue().Set(value); return v }
 
 // Columns returns the retained runtime value; edits participate in this composite.
 func (v *ForeignKey) Columns() *graph.ListField[string] {
