@@ -489,12 +489,12 @@ func truncate(t sql.Type, v any, prefix int64) any {
 	return v
 }
 
-// contentHash is the leading part of a keyless row's content-index key: a hash of its stored values.
+// contentHash is the leading part of a keyless row's content-index key: a hash of its non-NULL stored values, each
+// with its column's identity. A column that is NULL in every row (one just added) leaves every hash unchanged.
 func contentHash(ctx *sql.Context, def *tableDef, row sql.Row) ([]byte, error) {
 	h := sha256.New()
 	for i, col := range def.schema.Schema {
 		if col.Virtual || row[i] == nil {
-			h.Write([]byte{0})
 			continue
 		}
 		d, err := encodeValue(ctx, col.Type, row[i])
@@ -502,8 +502,11 @@ func contentHash(ctx *sql.Context, def *tableDef, row sql.Row) ([]byte, error) {
 			return nil, err
 		}
 		var n [8]byte
+		h.Write([]byte(def.columnIDs[i]))
+		h.Write([]byte{0})
 		binary.BigEndian.PutUint64(n[:], uint64(d.GetIntVal())^math.Float64bits(d.GetFloatVal()))
-		h.Write([]byte{1})
+		h.Write(n[:])
+		binary.BigEndian.PutUint64(n[:], uint64(len(d.GetRaw())))
 		h.Write(n[:])
 		h.Write(d.GetRaw())
 	}
