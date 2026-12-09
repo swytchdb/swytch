@@ -168,9 +168,6 @@ func NewHandler(cfg HandlerConfig) *Handler {
 		cfg.Engine.OnKeyDeleted = func(key string) {
 			subs.NotifyAllWaiters([]byte(key))
 		}
-		cfg.Engine.OnFlushAll = func() {
-			subs.NotifyAll()
-		}
 	}
 
 	return h

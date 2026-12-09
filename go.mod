@@ -7,7 +7,7 @@ require (
 	github.com/jeroenrinzema/psql-wire v0.20.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/puzpuzpuz/xsync/v4 v4.5.1
-	github.com/swytchdb/engine v1.4.0-rc5
+	github.com/swytchdb/engine v1.4.0-rc7
 	github.com/yuin/gopher-lua v1.1.2
 	github.com/zeebo/xxh3 v1.2.0
 	go.opentelemetry.io/otel v1.48.0
@@ -57,5 +57,5 @@ require (
 	modernc.org/libc v1.80.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
-	modernc.org/sqlite v1.63.0 // indirect
+	modernc.org/sqlite v1.64.0 // indirect
 )
