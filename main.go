@@ -39,7 +39,7 @@ var Version = "dev"
 func init() {
 	redis.Version = Version
 	sql.Version = Version
-	cluster.Version = Version
+	cluster.Version = "1.8.0"
 }
 
 func main() {
