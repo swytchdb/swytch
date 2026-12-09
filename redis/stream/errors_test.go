@@ -18,8 +18,9 @@ type partitionedBroadcaster struct {
 	effects.Broadcaster
 }
 
-func (*partitionedBroadcaster) InMajorityPartition() bool { return false }
-func (*partitionedBroadcaster) PeerIDs() []pb.NodeID      { return []pb.NodeID{2} }
+func (*partitionedBroadcaster) InMajorityPartition() bool                { return false }
+func (*partitionedBroadcaster) PeerIDs() []pb.NodeID                     { return []pb.NodeID{2} }
+func (*partitionedBroadcaster) Replicate(*pb.OffsetNotify, []byte) error { return nil }
 func (*partitionedBroadcaster) ReplicateTo(*pb.OffsetNotify, []byte, pb.NodeID) ([]*pb.NackNotify, error) {
 	return nil, nil
 }
