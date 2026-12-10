@@ -26,6 +26,8 @@ package main
 import (
 	"flag"
 	"fmt"
+	"net/http"
+	_ "net/http/pprof"
 	"os"
 
 	"github.com/dolthub/go-mysql-server/sql/mysql_db"
@@ -36,12 +38,16 @@ import (
 
 func main() {
 	rootPassword := flag.String("root-password", "jet", "password of root@'%'")
+	pprofAddr := flag.String("pprof", "", "serve net/http/pprof on this address (development only)")
 	flag.Parse()
+	if *pprofAddr != "" {
+		go func() { fmt.Fprintln(os.Stderr, http.ListenAndServe(*pprofAddr, nil)) }()
+	}
 	if flag.NArg() != 1 {
 		fmt.Fprintln(os.Stderr, "usage: swytch-mysql [-root-password password] <listen address>")
 		os.Exit(2)
 	}
-	engine := effects.NewEngine(effects.EngineConfig{DefaultMode: effects.SafeMode})
+	engine := effects.NewEngine(effects.EngineConfig{DefaultMode: effects.SafeMode, BuildVersion: "1.8.0"})
 	defer engine.Close()
 	store := mysql.NewStore(engine)
 	if err := store.Bootstrap(); err != nil {

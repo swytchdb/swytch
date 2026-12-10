@@ -39,7 +39,7 @@ type testServer struct {
 
 func newTestServer(t *testing.T) *testServer {
 	t.Helper()
-	eng := effects.NewEngine(effects.EngineConfig{DefaultMode: effects.SafeMode})
+	eng := effects.NewEngine(effects.EngineConfig{DefaultMode: effects.SafeMode, BuildVersion: "1.8.0"})
 	t.Cleanup(func() { _ = eng.Close() })
 	store := NewStore(eng)
 	if err := store.Bootstrap(); err != nil {
