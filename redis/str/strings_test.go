@@ -515,8 +515,8 @@ func TestHandleExpireTime(t *testing.T) {
 		seedStringWithExpiry(ctx, "mykey", []byte("val"), timestamppb.New(time.UnixMilli(int64(futureMs))))
 
 		got := runHandlerWith(eng, ctx, handleExpireTime, &shared.Command{Type: shared.CmdExpireTime, Args: [][]byte{[]byte("mykey")}})
-		if !strings.HasPrefix(got, ":") || strings.HasPrefix(got, ":-") {
-			t.Errorf("got %q, want positive integer", got)
+		if want := fmt.Sprintf(":%d\r\n", (futureMs+500)/1000); got != want {
+			t.Errorf("got %q, want %q (Unix seconds)", got, want)
 		}
 	})
 }
@@ -547,8 +547,8 @@ func TestHandlePExpireTime(t *testing.T) {
 		seedStringWithExpiry(ctx, "mykey", []byte("val"), timestamppb.New(time.UnixMilli(int64(futureMs))))
 
 		got := runHandlerWith(eng, ctx, handlePExpireTime, &shared.Command{Type: shared.CmdPExpireTime, Args: [][]byte{[]byte("mykey")}})
-		if !strings.HasPrefix(got, ":") || strings.HasPrefix(got, ":-") {
-			t.Errorf("got %q, want positive integer", got)
+		if want := fmt.Sprintf(":%d\r\n", futureMs); got != want {
+			t.Errorf("got %q, want %q (Unix milliseconds)", got, want)
 		}
 	})
 }
