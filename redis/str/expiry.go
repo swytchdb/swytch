@@ -442,7 +442,8 @@ func handleExpireTime(cmd *shared.Command, w *shared.Writer, db *shared.Database
 			return
 		}
 
-		w.WriteInteger(snap.GetExpiresAt().AsTime().UnixMilli())
+		// Unix seconds, rounded to the nearest second as Redis does ((ms+500)/1000)
+		w.WriteInteger((snap.GetExpiresAt().AsTime().UnixMilli() + 500) / 1000)
 	}
 
 	return
@@ -485,7 +486,7 @@ func handlePExpireTime(cmd *shared.Command, w *shared.Writer, db *shared.Databas
 			return
 		}
 
-		w.WriteInteger(snap.GetExpiresAt().AsTime().Unix())
+		w.WriteInteger(snap.GetExpiresAt().AsTime().UnixMilli())
 	}
 
 	return
