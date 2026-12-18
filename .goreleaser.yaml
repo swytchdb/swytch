@@ -31,6 +31,25 @@ builds:
     goarch:
       - amd64
       - arm64
+  - id: swytch-mysql
+    main: ./mysql/cmd/swytch-mysql
+    binary: swytch-mysql
+    env:
+      - CGO_ENABLED=0
+    # Use the pure-Go regex implementation when cross-compiling without ICU.
+    tags:
+      - gms_pure_go
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
   - id: swytch-operator
     dir: operator
     main: ./cmd/operator
@@ -49,7 +68,7 @@ builds:
 
 archives:
   - id: default
-    ids: [swytch]
+    ids: [swytch, swytch-mysql]
     formats: [tar.gz]
     name_template: >-
       {{ .ProjectName }}_
@@ -171,7 +190,7 @@ brews:
     test: |
       system "#{bin}/swytch", "--version"
     install: |
-      bin.install "swytch"
+      bin.install "swytch", "swytch-mysql"
 
 release:
   github:
