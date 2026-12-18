@@ -22,6 +22,7 @@ package mysql
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/dolthub/go-mysql-server/sql"
@@ -33,11 +34,20 @@ import (
 
 // Table is one SQL table, at the definition its transaction read.
 type Table struct {
-	db  *Database
-	def *tableDef
+	db         *Database
+	def        *tableDef
+	projection *rowProjection
+}
+
+// rowProjection maps the output slots of a table read to immutable storage column IDs.
+type rowProjection struct {
+	names     []string
+	schema    sql.Schema
+	columnIDs []string
 }
 
 var (
+	_ sql.ProjectedTable    = (*Table)(nil)
 	_ sql.Table             = (*Table)(nil)
 	_ sql.PrimaryKeyTable   = (*Table)(nil)
 	_ sql.CommentedTable    = (*Table)(nil)
@@ -48,9 +58,40 @@ var (
 	_ sql.TruncateableTable = (*Table)(nil)
 )
 
-func (t *Table) Name() string                                       { return t.def.name }
-func (t *Table) String() string                                     { return t.def.name }
-func (t *Table) Schema(*sql.Context) sql.Schema                     { return t.def.schema.Schema }
+func (t *Table) Name() string   { return t.def.name }
+func (t *Table) String() string { return t.def.name }
+func (t *Table) Schema(*sql.Context) sql.Schema {
+	if t.projection != nil {
+		return t.projection.schema
+	}
+	return t.def.schema.Schema
+}
+
+func (t *Table) WithProjections(_ *sql.Context, names []string) (sql.Table, error) {
+	out := *t
+	out.projection = nil
+	if names == nil {
+		return &out, nil
+	}
+	p := &rowProjection{names: slices.Clone(names), schema: make(sql.Schema, len(names)), columnIDs: make([]string, len(names))}
+	for i, name := range names {
+		ord := t.def.schema.Schema.IndexOfColName(name)
+		if ord < 0 {
+			return nil, sql.ErrColumnNotFound.New(name)
+		}
+		p.schema[i] = t.def.schema.Schema[ord]
+		p.columnIDs[i] = t.def.columnIDs[ord]
+	}
+	out.projection = p
+	return &out, nil
+}
+
+func (t *Table) Projections() []string {
+	if t.projection == nil {
+		return nil
+	}
+	return t.projection.names
+}
 func (t *Table) Collation() sql.CollationID                         { return t.def.collation }
 func (t *Table) Comment() string                                    { return t.def.comment }
 func (t *Table) PrimaryKeySchema(*sql.Context) sql.PrimaryKeySchema { return t.def.schema }
@@ -71,16 +112,43 @@ func (t *Table) PartitionRows(ctx *sql.Context, p sql.Partition) (sql.RowIter, e
 		return t.lookupRows(ctx, lp.lookup)
 	}
 	var entries []v2.Entry
+	var sample bool
 	err := t.db.store.inTxn(ctx, false, func(tx *txn, c *effects.Context) error {
 		var err error
 		entries, err = v2.Open(primaryAddress(t.def.addr)).Scan(c, nil, nil, 0)
+		sample = !tx.wrote
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
+	if sample {
+		count := int64(len(entries))
+		current, known := readCardinality(t.db.store.engine, t.def.addr)
+		if !known || current != count {
+			setCardinality(t.db.store.engine, t.def.addr, count)
+		}
+	}
+	if t.projection != nil && len(t.projection.columnIDs) == 0 {
+		return &emptyProjectionIter{remaining: len(entries)}, nil
+	}
 	return &rowIter{table: t, entries: entries, tag: tagRowScan}, nil
 }
+
+// A primary entry identifies one visible row. An empty projection needs only its membership.
+type emptyProjectionIter struct {
+	remaining int
+}
+
+func (it *emptyProjectionIter) Next(*sql.Context) (sql.Row, error) {
+	if it.remaining == 0 {
+		return nil, io.EOF
+	}
+	it.remaining--
+	return sql.Row{}, nil
+}
+
+func (*emptyProjectionIter) Close(*sql.Context) error { return nil }
 
 // rowIter reads the rows that index entries point to.
 type rowIter struct {
@@ -98,7 +166,7 @@ func (it *rowIter) Next(ctx *sql.Context) (sql.Row, error) {
 		var found bool
 		err := it.table.db.store.inTxn(ctx, false, func(tx *txn, c *effects.Context) error {
 			var err error
-			row, _, found, err = readRow(ctx, c, tx.policy, it.tag, it.table.def, addr)
+			row, _, found, err = readProjectedRow(ctx, c, tx.policy, it.tag, it.table.def, addr, it.table.projection)
 			return err
 		})
 		if err != nil {
@@ -120,8 +188,12 @@ const rowVersionField = "~v"
 
 // readRow reads the row at addr. A row an index points to can be missing only if the index is corrupt.
 func readRow(ctx *sql.Context, c *effects.Context, policy IsolationPolicy, tag string, def *tableDef, addr string) (sql.Row, *graph.Node[*graph.Composite], bool, error) {
+	return readProjectedRow(ctx, c, policy, tag, def, addr, nil)
+}
+
+func readProjectedRow(ctx *sql.Context, c *effects.Context, policy IsolationPolicy, tag string, def *tableDef, addr string, projection *rowProjection) (sql.Row, *graph.Node[*graph.Composite], bool, error) {
 	g := newGraph()
-	node, err := g.GetNode(addr, c, graph.CompositeType)
+	node, err := g.GetNodeForPredicate(addr, c, graph.CompositeType)
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -132,14 +204,18 @@ func readRow(ctx *sql.Context, c *effects.Context, policy IsolationPolicy, tag s
 	if value.Field(rowVersionField) == nil {
 		return nil, nil, false, nil
 	}
-	row, err := decodeRow(ctx, def, value)
+	row, err := decodeRow(ctx, def, value, projection)
 	return row, node, true, err
 }
 
-func decodeRow(ctx *sql.Context, def *tableDef, value *graph.Composite) (sql.Row, error) {
-	row := make(sql.Row, len(def.columnIDs))
-	for i, id := range def.columnIDs {
-		col := def.schema.Schema[i]
+func decodeRow(ctx *sql.Context, def *tableDef, value *graph.Composite, projection *rowProjection) (sql.Row, error) {
+	schema, ids := def.schema.Schema, def.columnIDs
+	if projection != nil {
+		schema, ids = projection.schema, projection.columnIDs
+	}
+	row := make(sql.Row, len(ids))
+	for i, id := range ids {
+		col := schema[i]
 		if col.Virtual {
 			continue
 		}
@@ -207,7 +283,7 @@ func sameValue(ctx *sql.Context, t sql.Type, a, b any) (bool, error) {
 }
 
 // Inserter implements sql.InsertableTable.
-func (t *Table) Inserter(ctx *sql.Context) sql.RowInserter { return t.editor(ctx) }
+func (t *Table) Inserter(ctx *sql.Context) sql.RowInserter { return t.insertEditor(ctx) }
 
 // Updater implements sql.UpdatableTable.
 func (t *Table) Updater(ctx *sql.Context) sql.RowUpdater { return t.editor(ctx) }
@@ -216,7 +292,7 @@ func (t *Table) Updater(ctx *sql.Context) sql.RowUpdater { return t.editor(ctx) 
 func (t *Table) Deleter(ctx *sql.Context) sql.RowDeleter { return t.editor(ctx) }
 
 // Replacer implements sql.ReplaceableTable.
-func (t *Table) Replacer(ctx *sql.Context) sql.RowReplacer { return t.editor(ctx) }
+func (t *Table) Replacer(ctx *sql.Context) sql.RowReplacer { return t.insertEditor(ctx) }
 
 // Truncate implements sql.TruncateableTable. It runs in the caller's transaction: GMS turns an unfiltered DELETE into
 // a truncate, which must roll back with the transaction.
@@ -256,11 +332,46 @@ func formatKey(row sql.Row, ordinals []int) string {
 
 var _ sql.StatisticsTable = (*Table)(nil)
 
-// RowCount implements sql.StatisticsTable. GMS asks for it while planning every statement, where it is not a semantic
-// read, and the engine cannot read without observing what it read (B3 in the design): counting here would make every
-// statement conflict with every writer of the tables it plans over. So no count is known. GMS's MATCH ... AGAINST
-// also uses it, for relevance, which is therefore wrong until a count can be read for planning without observing it.
-func (t *Table) RowCount(*sql.Context) (uint64, bool, error) { return 0, false, nil }
+// RowCount supplies the planner with an estimate outside the SQL transaction.
+func (t *Table) RowCount(*sql.Context) (uint64, bool, error) {
+	count, known := readCardinality(t.db.store.engine, t.def.addr)
+	if !known || count < 0 {
+		// Use GMS's default estimate until the first usable sample.
+		return 100, false, nil
+	}
+	return uint64(count), false, nil
+}
+
+func readCardinality(engine *effects.Engine, table string) (int64, bool) {
+	c := engine.NewContext()
+	state, _, err := c.GetSnapshotInternal(at(table, "cardinality"))
+	if err != nil {
+		c.Abort()
+		return 0, false
+	}
+	// An ordinary read may have queued a maintenance snapshot.
+	_ = c.Flush()
+	value := state.GetScalar()
+	return value.GetIntVal(), value != nil
+}
+
+func setCardinality(engine *effects.Engine, table string, count int64) {
+	c := engine.NewContext()
+	if err := emitCardinality(c, table, pb.MergeRule_LAST_WRITE_WINS, count); err != nil {
+		c.Abort()
+		return
+	}
+	_ = c.Flush()
+}
+
+func emitCardinality(c *effects.Context, table string, merge pb.MergeRule, count int64) error {
+	effect := addressed(at(table, "cardinality"))
+	effect.Kind = &pb.Effect_Data{Data: &pb.DataEffect{
+		Op: pb.EffectOp_INSERT_OP, Collection: pb.CollectionKind_SCALAR,
+		Merge: merge, Value: &pb.DataEffect_IntVal{IntVal: count},
+	}}
+	return c.Emit(effect)
+}
 
 // DataLength implements sql.StatisticsTable.
 func (t *Table) DataLength(*sql.Context) (uint64, error) { return 0, nil }

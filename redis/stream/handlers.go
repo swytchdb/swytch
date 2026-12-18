@@ -302,6 +302,10 @@ parseID:
 		idmpIID = hex.EncodeToString(h.Sum(nil))
 	}
 
+	if hasIDMP {
+		cmd.TxnFlags = shared.FlagTxnObserve
+	}
+
 	// Copy fields
 	fields := make([][]byte, len(remaining))
 	for j, f := range remaining {
@@ -320,7 +324,8 @@ parseID:
 			}
 		}()
 
-		snap, tips, exists, wrongType, err := getStreamSnapshot(cmd, key)
+		cmd.Context.BeginTx()
+		snap, _, exists, wrongType, err := getStreamSnapshot(cmd, key)
 		if err != nil {
 			w.WriteError(err.Error())
 
@@ -340,7 +345,7 @@ parseID:
 			return
 		}
 
-		// Read IDMP config once (before any transaction) to avoid stale reads
+		// Read IDMP config in the same view as the stream.
 		var (
 			idmpGen                   int64
 			idmpDuration, idmpMaxsize int64
@@ -446,21 +451,6 @@ parseID:
 			w.WriteError("ERR The ID specified in XADD must be greater than 0-0")
 
 			return
-		}
-
-		// Begin transaction for read-modify-write
-		cmd.Context.BeginTx()
-
-		// Noop with tips for dependency tracking
-		if len(tips) > 0 {
-			if err := cmd.Context.Emit(&pb.Effect{
-				Key:  []byte(key),
-				Kind: &pb.Effect_Noop{Noop: &pb.NoopEffect{}},
-			}, tips); err != nil {
-				w.WriteError(err.Error())
-
-				return
-			}
 		}
 
 		// Emit the entry insert (ORDERED, PLACE_TAIL)

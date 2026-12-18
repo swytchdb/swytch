@@ -238,11 +238,8 @@ func (s *Server) handleCommit(sess *session) (*wire.PreparedStatement, bool, err
 	// they pin on must be read-time tips, not commit-time tips, to
 	// catch sequential-commit phantoms). Nothing to drain here.
 
-	// Lock striped per-key locks across Flush so concurrent commits
-	// on the same keys serialise through the fork-choice critical
-	// section (see lockEngineKeys). Same pattern redis uses around
-	// runner + Flush in its handler.
-	unlock := lockEngineKeys(s.engine, ectx.PendingKeys())
+	// Use the same stripe order as autocommit read-modify-write operations.
+	unlock := s.engine.LockKeys(ectx.PendingKeys())
 	err := ectx.Flush()
 
 	unlock()

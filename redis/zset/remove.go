@@ -35,6 +35,7 @@ func handleZRem(cmd *shared.Command, w *shared.Writer, db *shared.Database) (val
 	key := string(cmd.Args[0])
 	keys = []string{key}
 
+	cmd.MemberScoped = len(cmd.Args) == 2
 	valid = true
 	runner = func() {
 		snap, _, exists, wrongType, err := getZSetSnapshot(cmd, key)

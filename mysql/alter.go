@@ -291,7 +291,10 @@ func (t *Table) refill(ctx *sql.Context, primary bool, indexes []string, content
 			if !found {
 				continue
 			}
-			rowID := rowIDOf(def, addr)
+			rowID, err := rowIDOf(def, addr)
+			if err != nil {
+				return err
+			}
 			if pk != nil {
 				key, err := primaryKey(ctx, def, row, rowID)
 				if err != nil {

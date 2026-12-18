@@ -37,12 +37,12 @@ func init() {
 		shared.ModuleEntry{Cmd: shared.CmdSDiff, Entry: &shared.CommandEntry{Handler: handleSDiff}},
 
 		// Set write commands
-		shared.ModuleEntry{Cmd: shared.CmdSAdd, Entry: &shared.CommandEntry{Handler: handleSAdd, Keys: shared.KeysFirst, Flags: shared.FlagWrite}},
-		shared.ModuleEntry{Cmd: shared.CmdSRem, Entry: &shared.CommandEntry{Handler: handleSRem, Keys: shared.KeysFirst, Flags: shared.FlagWrite}},
+		shared.ModuleEntry{Cmd: shared.CmdSAdd, Entry: &shared.CommandEntry{Handler: handleSAdd, Keys: shared.KeysFirst, Flags: shared.FlagWrite | shared.FlagTxnWrite}},
+		shared.ModuleEntry{Cmd: shared.CmdSRem, Entry: &shared.CommandEntry{Handler: handleSRem, Keys: shared.KeysFirst, Flags: shared.FlagWrite | shared.FlagTxnWrite}},
 		shared.ModuleEntry{Cmd: shared.CmdSPop, Entry: &shared.CommandEntry{Handler: handleSPop, Keys: shared.KeysFirst, Flags: shared.FlagWrite}},
-		shared.ModuleEntry{Cmd: shared.CmdSMove, Entry: &shared.CommandEntry{Handler: handleSMove, Keys: shared.KeysFirstTwo, Flags: shared.FlagWrite}},
-		shared.ModuleEntry{Cmd: shared.CmdSInterStore, Entry: &shared.CommandEntry{Handler: handleSInterStore, Keys: shared.KeysAll, Flags: shared.FlagWrite}},
-		shared.ModuleEntry{Cmd: shared.CmdSUnionStore, Entry: &shared.CommandEntry{Handler: handleSUnionStore, Keys: shared.KeysAll, Flags: shared.FlagWrite}},
-		shared.ModuleEntry{Cmd: shared.CmdSDiffStore, Entry: &shared.CommandEntry{Handler: handleSDiffStore, Keys: shared.KeysAll, Flags: shared.FlagWrite}},
+		shared.ModuleEntry{Cmd: shared.CmdSMove, Entry: &shared.CommandEntry{Handler: handleSMove, Keys: shared.KeysFirstTwo, Flags: shared.FlagWrite | shared.FlagTxnWrite}},
+		shared.ModuleEntry{Cmd: shared.CmdSInterStore, Entry: &shared.CommandEntry{Handler: handleSInterStore, Keys: shared.KeysAll, Flags: shared.FlagWrite | shared.FlagTxnObserve}},
+		shared.ModuleEntry{Cmd: shared.CmdSUnionStore, Entry: &shared.CommandEntry{Handler: handleSUnionStore, Keys: shared.KeysAll, Flags: shared.FlagWrite | shared.FlagTxnObserve}},
+		shared.ModuleEntry{Cmd: shared.CmdSDiffStore, Entry: &shared.CommandEntry{Handler: handleSDiffStore, Keys: shared.KeysAll, Flags: shared.FlagWrite | shared.FlagTxnObserve}},
 	)
 }

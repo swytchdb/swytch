@@ -26,8 +26,8 @@ import (
 func init() {
 	shared.RegisterModuleCommands(
 		// Geo write commands
-		shared.ModuleEntry{Cmd: shared.CmdGeoAdd, Entry: &shared.CommandEntry{Handler: handleGeoAdd, Keys: shared.KeysFirst, Flags: shared.FlagWrite}},
-		shared.ModuleEntry{Cmd: shared.CmdGeoSearchStore, Entry: &shared.CommandEntry{Handler: handleGeoSearchStore, Keys: shared.KeysFirstTwo, Flags: shared.FlagWrite}},
+		shared.ModuleEntry{Cmd: shared.CmdGeoAdd, Entry: &shared.CommandEntry{Handler: handleGeoAdd, Keys: shared.KeysFirst, Flags: shared.FlagWrite | shared.FlagTxnWrite}},
+		shared.ModuleEntry{Cmd: shared.CmdGeoSearchStore, Entry: &shared.CommandEntry{Handler: handleGeoSearchStore, Keys: shared.KeysFirstTwo, Flags: shared.FlagWrite | shared.FlagTxnObserve}},
 
 		// Geo read commands
 		shared.ModuleEntry{Cmd: shared.CmdGeoDist, Entry: &shared.CommandEntry{Handler: handleGeoDist}},

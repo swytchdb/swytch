@@ -169,6 +169,10 @@ func (h *Handler) handleSort(cmd *shared.Command, w *shared.Writer) {
 		return
 	}
 
+	if opts.store != "" {
+		cmd.Context.BeginTx()
+	}
+
 	// Get source snapshot from effects engine
 	snap, _, err := cmd.Context.GetSnapshot(key)
 	if err != nil {

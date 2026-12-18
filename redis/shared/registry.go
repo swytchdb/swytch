@@ -31,6 +31,9 @@ const (
 	FlagPubSub                            // Allowed in RESP2 pub/sub mode
 	FlagTrackGet                          // Track GET latency
 	FlagTrackSet                          // Track SET latency
+	// Standalone commands only. An enclosing MULTI supplies its own isolation.
+	FlagTxnWrite   // Certify writes against the selected frontier.
+	FlagTxnObserve // Also certify reads of keys that might not be written.
 )
 
 // TxnPrepareFunc validates and prepares a command for transaction queueing.

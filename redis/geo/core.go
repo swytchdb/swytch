@@ -95,7 +95,8 @@ func geoSortedEntries(snap *pb.ReducedEffect) []geoEntry {
 
 func emitGeoInsert(cmd *shared.Command, key string, member string, geohash float64) error {
 	return cmd.Context.Emit(&pb.Effect{
-		Key: []byte(key),
+		MemberScoped: cmd.MemberScoped,
+		Key:          []byte(key),
 		Kind: &pb.Effect_Data{Data: &pb.DataEffect{
 			Op:         pb.EffectOp_INSERT_OP,
 			Merge:      pb.MergeRule_LAST_WRITE_WINS,
@@ -208,6 +209,7 @@ parseMembers:
 		})
 	}
 
+	cmd.MemberScoped = len(members) == 1
 	valid = true
 	runner = func() {
 		snap, exists, wrongType, err := getGeoSnapshot(cmd, key)

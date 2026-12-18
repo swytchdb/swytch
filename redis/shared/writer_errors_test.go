@@ -50,3 +50,37 @@ func TestDiscardPartialErrorReply(t *testing.T) {
 		}
 	}
 }
+
+func TestSimpleErrorFraming(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		write func(*Writer)
+		want  string
+	}{
+		{"joined error", func(w *Writer) { w.WriteError("required effect is not resident\neffect not found on peer") }, "-required effect is not resident effect not found on peer"},
+		{"formatted", func(w *Writer) { w.WriteErrorf("one\rtwo") }, "-ERR one two"},
+		{"wrong argument count", func(w *Writer) { w.WriteWrongNumArguments("a\nb") }, "-ERR wrong number of arguments for 'a b' command"},
+		{"wrong args", func(w *Writer) { w.WriteWrongNumArgs("a\rb") }, "-ERR wrong number of args for 'a b' command"},
+		{"unknown command", func(w *Writer) { w.WriteUnknownCommand("a\nb", [][]byte{[]byte("x\r\ny")}) }, "-ERR unknown command 'a b', with args beginning with: 'x  y'"},
+		{"blob error", func(w *Writer) { w.WriteBlobError("ERR", "a\nb") }, "-ERR a b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, protocol := range []ProtocolVersion{RESP2, RESP3} {
+				var buf bytes.Buffer
+				w := NewWriter(&buf)
+				w.SetProtocol(protocol)
+				w.WriteBulkStringStr("a\nb")
+				tc.write(w)
+				w.WriteOK()
+				frame := tc.want
+				if tc.name == "blob error" && protocol == RESP3 {
+					frame = "!7\r\nERR a\nb"
+				}
+				want := "$3\r\na\nb\r\n" + frame + "\r\n+OK\r\n"
+				if buf.String() != want {
+					t.Fatalf("protocol %v: got %q, want %q", protocol, buf.String(), want)
+				}
+			}
+		})
+	}
+}

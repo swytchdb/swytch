@@ -120,7 +120,7 @@ type databaseRef struct {
 
 func loadDatabase(c *effects.Context, policy IsolationPolicy, addr string) (*databaseRef, error) {
 	g := newGraph()
-	node, err := g.GetNode(addr, c, catalog.DatabaseType)
+	node, err := g.GetNodeForPredicate(addr, c, catalog.DatabaseType)
 	if err != nil {
 		return nil, err
 	}
@@ -137,8 +137,9 @@ func loadDatabase(c *effects.Context, policy IsolationPolicy, addr string) (*dat
 
 // observe records an observation of the whole value at addr, which was read through a graph node.
 func observe(c *effects.Context, policy IsolationPolicy, tag, addr string) error {
-	// As in read: until the engine can read without recording a dependency, every read is observed.
-	_ = policy.Observe(tag)
+	if !policy.Observe(tag) {
+		return nil
+	}
 	return observeAll(c, addr)
 }
 
@@ -219,7 +220,7 @@ func encodeTableRef(kind uint8, addr string) []byte {
 // loadTable reads a table's definition, observing it under tag.
 func (s *Store) loadTable(ctx *sql.Context, c *effects.Context, policy IsolationPolicy, tag, addr, dbName string) (*tableDef, error) {
 	g := newGraph()
-	node, err := g.GetNode(addr, c, catalog.TableType)
+	node, err := g.GetNodeForPredicate(addr, c, catalog.TableType)
 	if err != nil {
 		return nil, err
 	}

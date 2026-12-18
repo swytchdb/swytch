@@ -1353,6 +1353,10 @@ func handleLMPop(cmd *shared.Command, w *shared.Writer, db *shared.Database) (va
 	valid = true
 
 	runner = func() {
+		// Earlier empty lists affect which key is popped. GetSnapshot
+		// records their observations as well as the selected list's.
+		cmd.Context.BeginTx()
+
 		// Type check all keys first
 		for _, key := range keyList {
 			_, _, exists, wrongType, err := getListSnapshot(cmd, key)
@@ -1371,7 +1375,7 @@ func handleLMPop(cmd *shared.Command, w *shared.Writer, db *shared.Database) (va
 
 		// Try each key in order
 		for _, key := range keyList {
-			snap, tips, exists, _, err := getListSnapshot(cmd, key)
+			snap, _, exists, _, err := getListSnapshot(cmd, key)
 			if err != nil {
 				w.WriteError(err.Error())
 
@@ -1384,17 +1388,6 @@ func handleLMPop(cmd *shared.Command, w *shared.Writer, db *shared.Database) (va
 
 			elements := snap.GetOrderedElements()
 			n := min(int(count), len(elements))
-
-			cmd.Context.BeginTx()
-
-			if err := cmd.Context.Emit(&pb.Effect{
-				Key:  []byte(key),
-				Kind: &pb.Effect_Noop{Noop: &pb.NoopEffect{}},
-			}, tips); err != nil {
-				w.WriteError(err.Error())
-
-				return
-			}
 
 			popped := make([][]byte, n)
 			if left {

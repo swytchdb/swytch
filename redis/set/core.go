@@ -50,7 +50,8 @@ func getSetSnapshot(cmd *shared.Command, key string) (snap *pb.ReducedEffect, ti
 
 func emitSetInsert(cmd *shared.Command, key string, member []byte) error {
 	return cmd.Context.Emit(&pb.Effect{
-		Key: []byte(key),
+		MemberScoped: cmd.MemberScoped,
+		Key:          []byte(key),
 		Kind: &pb.Effect_Data{Data: &pb.DataEffect{
 			Op:         pb.EffectOp_INSERT_OP,
 			Merge:      pb.MergeRule_LAST_WRITE_WINS,
@@ -63,7 +64,8 @@ func emitSetInsert(cmd *shared.Command, key string, member []byte) error {
 
 func emitSetRemove(cmd *shared.Command, key string, member []byte) error {
 	return cmd.Context.Emit(&pb.Effect{
-		Key: []byte(key),
+		MemberScoped: cmd.MemberScoped,
+		Key:          []byte(key),
 		Kind: &pb.Effect_Data{Data: &pb.DataEffect{
 			Op:         pb.EffectOp_REMOVE_OP,
 			Collection: pb.CollectionKind_KEYED,
@@ -100,6 +102,7 @@ func handleSAdd(cmd *shared.Command, w *shared.Writer, db *shared.Database) (val
 	members := cmd.Args[1:]
 	keys = []string{key}
 
+	cmd.MemberScoped = len(members) == 1
 	valid = true
 	runner = func() {
 		snap, _, exists, wrongType, err := getSetSnapshot(cmd, key)
@@ -165,6 +168,7 @@ func handleSRem(cmd *shared.Command, w *shared.Writer, db *shared.Database) (val
 	members := cmd.Args[1:]
 	keys = []string{key}
 
+	cmd.MemberScoped = len(members) == 1
 	valid = true
 	runner = func() {
 		snap, _, exists, wrongType, err := getSetSnapshot(cmd, key)
@@ -329,9 +333,10 @@ func handleSMove(cmd *shared.Command, w *shared.Writer, db *shared.Database) (va
 	member := cmd.Args[2]
 	keys = []string{srcKey, dstKey}
 
+	cmd.MemberScoped = true
 	valid = true
 	runner = func() {
-		srcSnap, srcTips, srcExists, srcWrongType, err := getSetSnapshot(cmd, srcKey)
+		srcSnap, _, srcExists, srcWrongType, err := getSetSnapshot(cmd, srcKey)
 		if err != nil {
 			w.WriteError(err.Error())
 
@@ -377,16 +382,6 @@ func handleSMove(cmd *shared.Command, w *shared.Writer, db *shared.Database) (va
 		}
 
 		cmd.Context.BeginTx()
-
-		// Emit Noop on source to record the read
-		if err := cmd.Context.Emit(&pb.Effect{
-			Key:  []byte(srcKey),
-			Kind: &pb.Effect_Noop{Noop: &pb.NoopEffect{}},
-		}, srcTips); err != nil {
-			w.WriteError(err.Error())
-
-			return
-		}
 
 		if err := emitSetRemove(cmd, srcKey, member); err != nil {
 			w.WriteError(err.Error())

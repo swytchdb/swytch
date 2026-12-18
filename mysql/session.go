@@ -83,7 +83,15 @@ func (s *Session) StartTransaction(ctx *sql.Context, characteristic sql.Transact
 		return nil, err
 	}
 	s.current = t
-	return &Transaction{t: t}, nil
+	if a := commandAttempt(ctx); a != nil {
+		t.ctx.SetTraceCtx(a.traceCtx)
+		a.begin(ctx, t)
+	}
+	tx := &Transaction{t: t}
+	if p, ok := ctx.Value(prepareKey{}).(*prepareScope); ok {
+		p.ctx, p.tx = ctx, tx
+	}
+	return tx, nil
 }
 
 func (s *Session) end(tx sql.Transaction) *txn {
@@ -103,7 +111,24 @@ func (s *Session) CommitTransaction(ctx *sql.Context, tx sql.Transaction) error 
 	if t == nil {
 		return nil
 	}
-	return t.commit()
+	a := commandAttempt(ctx)
+	if err := t.commit(); err != nil {
+		failure := commitError(err)
+		if a != nil && a.tx == t {
+			// The GMS single-row handler discards Close errors.
+			a.commitErr = failure
+			a.failedCommit(ctx, t, err)
+			failure = a.commitErr
+		}
+		// Detach the ended transaction so the next attempt starts fresh.
+		ctx.SetTransaction(nil)
+		ctx.SetIgnoreAutoCommit(false)
+		return failure
+	}
+	if a != nil && a.tx == t {
+		a.buffer = false
+	}
+	return nil
 }
 
 // Rollback implements sql.TransactionSession.
@@ -195,5 +220,8 @@ func (s *Store) inTxn(ctx *sql.Context, write bool, f func(t *txn, c *effects.Co
 		return err
 	}
 	defer t.rollback()
+	if a := commandAttempt(ctx); a != nil {
+		t.ctx.SetTraceCtx(a.traceCtx)
+	}
 	return t.with(func(c *effects.Context) error { return f(t, c) })
 }

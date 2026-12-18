@@ -100,6 +100,8 @@ func TestConcurrentUniqueSecondaryKeys(t *testing.T) {
 // A range read observes its interval: an insert into the range conflicts, an insert outside it does not.
 func TestRangeReadPhantoms(t *testing.T) {
 	a, b := setupTwo(t, "CREATE TABLE t (id INT PRIMARY KEY, v INT)", "CREATE TABLE log (id INT PRIMARY KEY)", "INSERT INTO t VALUES (10, 0), (20, 0)")
+	a.exec("SET SESSION transaction_isolation = 'SERIALIZABLE'")
+	b.exec("SET SESSION transaction_isolation = 'SERIALIZABLE'")
 	a.exec("BEGIN")
 	b.exec("BEGIN")
 	a.expect("SELECT id FROM t WHERE id BETWEEN 10 AND 15", "[10]")
@@ -122,5 +124,50 @@ func TestRangeReadPhantoms(t *testing.T) {
 	}
 	if err := a.commitErr(); !isDeadlock(err) {
 		t.Fatalf("reader after an insert inside its range: want a deadlock error, got %v", err)
+	}
+}
+
+func TestStatusIndexMovesRow(t *testing.T) {
+	c := newTestServer(t).session()
+	c.exec("CREATE DATABASE db")
+	c.exec("USE db")
+	c.exec("CREATE TABLE posts (id BIGINT UNSIGNED PRIMARY KEY, kind VARCHAR(20), status VARCHAR(20), posted DATETIME, KEY listing(kind,status,posted,id))")
+	c.exec("INSERT INTO posts VALUES (4,'post','publish','2026-11-13 17:13:27')")
+	const list = "SELECT id,status FROM posts WHERE kind='post' ORDER BY id"
+	c.expect(list, "[4 publish]")
+	c.exec("UPDATE posts SET status='pending' WHERE id=4")
+	c.expect(list, "[4 pending]")
+	c.exec("UPDATE posts SET status='publish' WHERE id=4")
+	c.expect(list, "[4 publish]")
+	c.exec("DELETE FROM posts WHERE id=4")
+	c.expect(list)
+}
+
+func TestBackfilledIndexPreservesRowIdentity(t *testing.T) {
+	c := newTestServer(t).session()
+	c.exec("CREATE DATABASE db")
+	c.exec("USE db")
+	c.exec("CREATE TABLE entries (id INT PRIMARY KEY, k INT)")
+	c.exec("INSERT INTO entries VALUES (1,7),(2,7)")
+	c.exec("CREATE INDEX k_idx ON entries(k)")
+	c.expect("SELECT id FROM entries WHERE k=7 ORDER BY id", "[1]", "[2]")
+	c.exec("UPDATE entries SET k=8 WHERE id=1")
+	c.expect("SELECT id FROM entries WHERE k IN (7,8) ORDER BY id", "[1]", "[2]")
+	c.exec("DELETE FROM entries WHERE id=2")
+	c.expect("SELECT id FROM entries WHERE k=8", "[1]")
+}
+
+func TestRowIDFromFramedAddress(t *testing.T) {
+	def := &tableDef{addr: tableAddress("posts")}
+	id := (&rowIDs{}).next()
+	id[len(id)-2], id[len(id)-1] = 0xa7, 0x5c
+	addr := rowAddress(def.addr, id)
+	if got, err := rowIDOf(def, addr); err != nil || string(got) != string(id) {
+		t.Fatalf("decoded %x, %v; want %x", got, err, id)
+	}
+	for _, bad := range []string{addr[:len(addr)-1], rowAddress(tableAddress("other"), id), rowAddress(def.addr, id[:1]), at(def.addr, "k/"+string(id))} {
+		if _, err := rowIDOf(def, bad); err == nil {
+			t.Errorf("accepted invalid address %q", bad)
+		}
 	}
 }

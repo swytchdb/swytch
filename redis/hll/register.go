@@ -25,9 +25,9 @@ import (
 
 func init() {
 	shared.RegisterModuleCommands(
-		shared.ModuleEntry{Cmd: shared.CmdPFAdd, Entry: &shared.CommandEntry{Handler: handlePFAdd, Keys: shared.KeysFirst, Flags: shared.FlagWrite}},
+		shared.ModuleEntry{Cmd: shared.CmdPFAdd, Entry: &shared.CommandEntry{Handler: handlePFAdd, Keys: shared.KeysFirst, Flags: shared.FlagWrite | shared.FlagTxnWrite}},
 		shared.ModuleEntry{Cmd: shared.CmdPFCount, Entry: &shared.CommandEntry{Handler: handlePFCount}},
-		shared.ModuleEntry{Cmd: shared.CmdPFMerge, Entry: &shared.CommandEntry{Handler: handlePFMerge, Keys: shared.KeysAll, Flags: shared.FlagWrite}},
+		shared.ModuleEntry{Cmd: shared.CmdPFMerge, Entry: &shared.CommandEntry{Handler: handlePFMerge, Keys: shared.KeysAll, Flags: shared.FlagWrite | shared.FlagTxnObserve}},
 		shared.ModuleEntry{Cmd: shared.CmdPFSelfTest, Entry: &shared.CommandEntry{Handler: handlePFSelfTest}},
 		shared.ModuleEntry{Cmd: shared.CmdPFDebug, Entry: &shared.CommandEntry{Handler: handlePFDebug}},
 	)

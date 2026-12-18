@@ -70,3 +70,28 @@ func TestConcurrentAutoIncrementInserts(t *testing.T) {
 	}
 	a.expect("SELECT id, v FROM t", "[1 1]", "[2 2]", "[3 3]")
 }
+
+func TestAutoIncrementStatementReservations(t *testing.T) {
+	a, b := setupTwo(t, "CREATE TABLE t (id INT AUTO_INCREMENT PRIMARY KEY, v INT)")
+	a.exec("BEGIN")
+	a.exec("INSERT INTO t VALUES (10,1),(NULL,2),(12,3),(NULL,4)")
+	// The last row used 13 from [13,17). A second session starts after
+	// the entire reservation, even while the first transaction is open.
+	b.exec("INSERT INTO t (v) VALUES (5),(6)")
+	b.expect("SELECT id FROM t ORDER BY id", "[17]", "[18]")
+	a.exec("ROLLBACK")
+	// Earlier explicit IDs may still be inserted, but they do not grant
+	// ownership of any part of another statement's reserved range.
+	a.exec("INSERT INTO t VALUES (2,7),(3,8),(NULL,9)")
+	a.expect("SELECT id FROM t ORDER BY id", "[2]", "[3]", "[17]", "[18]", "[20]")
+}
+
+func TestAutoIncrementReservationAtColumnLimit(t *testing.T) {
+	s := newTestServer(t)
+	c := s.session()
+	c.exec("CREATE DATABASE db")
+	c.exec("USE db")
+	c.exec("CREATE TABLE t (id TINYINT UNSIGNED AUTO_INCREMENT PRIMARY KEY) AUTO_INCREMENT=252")
+	c.exec("INSERT INTO t VALUES (NULL),(NULL),(NULL),(NULL)")
+	c.expect("SELECT id FROM t ORDER BY id", "[252]", "[253]", "[254]", "[255]")
+}

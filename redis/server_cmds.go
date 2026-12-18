@@ -30,7 +30,6 @@ import (
 	"time"
 
 	pb "github.com/swytchdb/engine/cluster/proto"
-	"github.com/swytchdb/engine/effects"
 	"github.com/swytchdb/swytch/redis/shared"
 )
 
@@ -269,40 +268,6 @@ func (h *Handler) databaseSize() int64 {
 
 func (h *Handler) handleDBSize(w *shared.Writer) {
 	w.WriteInteger(h.databaseSize())
-}
-
-func (h *Handler) emitFlushEffect(cmd *shared.Command) error {
-	if err := cmd.Context.Emit(&pb.Effect{
-		Key: []byte(effects.FlushKey),
-		Kind: &pb.Effect_Data{Data: &pb.DataEffect{
-			Op:         pb.EffectOp_REMOVE_OP,
-			Collection: pb.CollectionKind_SCALAR,
-		}},
-	}); err != nil {
-		return err
-	}
-
-	return cmd.Context.Flush()
-}
-
-func (h *Handler) handleFlushDB(cmd *shared.Command, w *shared.Writer) {
-	if err := h.emitFlushEffect(cmd); err != nil {
-		w.WriteError("ERR flush failed: " + err.Error())
-
-		return
-	}
-
-	w.WriteOK()
-}
-
-func (h *Handler) handleFlushAll(cmd *shared.Command, w *shared.Writer) {
-	if err := h.emitFlushEffect(cmd); err != nil {
-		w.WriteError("ERR flush failed: " + err.Error())
-
-		return
-	}
-
-	w.WriteOK()
 }
 
 func (h *Handler) handleSwapDB(cmd *shared.Command, w *shared.Writer) {
@@ -981,13 +946,13 @@ func (h *Handler) registerServerCommands() {
 	})
 	r.Register(shared.CmdFlushDB, &shared.CommandEntry{
 		Handler: func(cmd *shared.Command, w *shared.Writer, db *shared.Database) (bool, []string, shared.CommandRunner) {
-			return true, nil, func() { h.handleFlushDB(cmd, w) }
+			return true, nil, func() { w.WriteError("ERR FLUSHDB is not supported") }
 		},
 		Flags: shared.FlagWrite,
 	})
 	r.Register(shared.CmdFlushAll, &shared.CommandEntry{
 		Handler: func(cmd *shared.Command, w *shared.Writer, _ *shared.Database) (bool, []string, shared.CommandRunner) {
-			return true, nil, func() { h.handleFlushAll(cmd, w) }
+			return true, nil, func() { w.WriteError("ERR FLUSHALL is not supported") }
 		},
 		Flags: shared.FlagWrite,
 	})

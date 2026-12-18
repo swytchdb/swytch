@@ -22,6 +22,7 @@ package mysql
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 
 	"github.com/dolthub/go-mysql-server/sql"
@@ -38,21 +39,44 @@ import (
 // held only for single engine calls. It orders nothing between transactions: conflicts between transactions are
 // the engine's to detect.
 type txn struct {
-	mu       sync.Mutex
-	ctx      *effects.Context
-	policy   IsolationPolicy
-	readOnly bool
-	// wrote is set by the first write. A transaction that wrote nothing commits by aborting: its reads come from one
-	// view and it published nothing, so there is nothing to certify.
+	engine    *effects.Engine
+	rowDeltas map[string]int64
+	mu        sync.Mutex
+	ctx       *effects.Context
+	policy    IsolationPolicy
+	readOnly  bool
+	// Table statistics can be sampled until the first write.
 	wrote bool
 	done  bool
 	// savepoints are the user's and GMS's named savepoints, oldest first.
-	savepoints []namedSavepoint
+	savepoints      []namedSavepoint
+	sequenceEditors []*editor // active insert editors, innermost last
+}
+
+type transactionSavepoint struct {
+	context   *effects.ContextSavepoint
+	rowDeltas map[string]int64
+}
+
+func (t *txn) savepoint() transactionSavepoint {
+	return transactionSavepoint{t.ctx.TakeSavepoint(), maps.Clone(t.rowDeltas)}
+}
+
+func (t *txn) restore(sp transactionSavepoint) {
+	t.ctx.RestoreSavepoint(sp.context)
+	t.rowDeltas = maps.Clone(sp.rowDeltas)
+}
+
+func (t *txn) changeRowCount(table string, delta int64) {
+	if t.rowDeltas == nil {
+		t.rowDeltas = make(map[string]int64)
+	}
+	t.rowDeltas[table] += delta
 }
 
 type namedSavepoint struct {
 	name string
-	sp   *effects.ContextSavepoint
+	sp   transactionSavepoint
 }
 
 // Transaction is the sql.Transaction of a session.
@@ -71,7 +95,12 @@ func newTxn(engine *effects.Engine, policy IsolationPolicy, readOnly bool) (*txn
 		// transaction-wide view would quietly give them different semantics, so they are refused instead.
 		return nil, fmt.Errorf("transaction isolation level %s is not supported yet: it needs a statement-scoped read view, which the storage engine does not provide", policy.Name)
 	}
-	t := &txn{ctx: engine.NewContext(), policy: policy, readOnly: readOnly}
+	t := &txn{engine: engine, ctx: engine.NewContext(), policy: policy, readOnly: readOnly}
+	if policy.Name == PolicyRepeatableRead.Name {
+		t.ctx.SetTxnOpts(effects.ContextWith(effects.MysqlRepeatableRead...))
+	} else {
+		t.ctx.SetTxnOpts(effects.ContextWith(effects.MysqlSerializable...))
+	}
 	t.ctx.BeginTx()
 	return t, nil
 }
@@ -92,15 +121,11 @@ var errTransactionDone = errors.New("the transaction has already ended")
 // the read is also recorded as an observation of the whole value. Observations of the same value by concurrent
 // transactions commute; a concurrent write of the value conflicts with them.
 func read(c *effects.Context, policy IsolationPolicy, tag, addr string) (*pb.ReducedEffect, []effects.Tip, error) {
-	state, tips, err := c.GetSnapshotInternal(addr)
+	state, tips, err := c.ReadForPredicate(addr)
 	if err != nil {
 		return nil, nil, err
 	}
-	// The engine records every transactional read, so an unobserved read would still conflict with every writer of
-	// addr, and also with other readers. Until the engine can read without recording a dependency, every read is
-	// observed, which is never weaker than the policy asks.
-	_ = policy.Observe(tag)
-	if err := observeAll(c, addr); err != nil {
+	if err := observe(c, policy, tag, addr); err != nil {
 		return nil, nil, err
 	}
 	return state, tips, nil
@@ -155,14 +180,22 @@ func (t *txn) commit() error {
 		return nil
 	}
 	t.done = true
-	if !t.wrote {
-		t.ctx.Abort()
-		return nil
-	}
+	// Reads record dependencies that must be certified even without a SQL write.
 	if err := t.ctx.Flush(); err != nil {
 		// A failed Flush can leave the Context outside its transaction with writes still pending.
 		t.ctx.Abort()
-		return commitError(err)
+		return err
+	}
+	if len(t.rowDeltas) != 0 {
+		// Publish all table deltas in one nontransactional flush. SQL has
+		// already committed, so a statistics failure only leaves an estimate stale.
+		stats := t.engine.NewContext()
+		for table, delta := range t.rowDeltas {
+			if delta != 0 {
+				_ = emitCardinality(stats, table, pb.MergeRule_ADDITIVE_INT, delta)
+			}
+		}
+		_ = stats.Flush()
 	}
 	return nil
 }
@@ -180,12 +213,12 @@ func (t *txn) rollback() {
 // commitError maps an engine commit failure to the error MySQL clients expect.
 func commitError(err error) error {
 	switch {
-	case errors.Is(err, effects.ErrTxnAborted):
-		// A conflicting transaction committed first. MySQL clients retry deadlocks (1213); nothing was published.
-		return sql.ErrLockDeadlock.New(err.Error())
 	case errors.Is(err, effects.ErrTxnAmbiguous):
 		// The commit may or may not have happened. This must not look retryable.
 		return fmt.Errorf("the transaction's outcome is unknown; it may have committed: %w", err)
+	case errors.Is(err, effects.ErrTxnAborted):
+		// A conflicting transaction committed first. MySQL clients retry deadlocks (1213); nothing was published.
+		return sql.ErrLockDeadlock.New(err.Error())
 	default:
 		return err
 	}
@@ -194,7 +227,7 @@ func commitError(err error) error {
 func (t *txn) createSavepoint(name string) error {
 	return t.with(func(c *effects.Context) error {
 		t.dropSavepoint(name)
-		t.savepoints = append(t.savepoints, namedSavepoint{name: name, sp: c.TakeSavepoint()})
+		t.savepoints = append(t.savepoints, namedSavepoint{name: name, sp: t.savepoint()})
 		return nil
 	})
 }
@@ -222,7 +255,7 @@ func (t *txn) rollbackToSavepoint(name string) error {
 		if i < 0 {
 			return sql.ErrSavepointDoesNotExist.New(name)
 		}
-		c.RestoreSavepoint(t.savepoints[i].sp)
+		t.restore(t.savepoints[i].sp)
 		t.savepoints = t.savepoints[:i+1]
 		return nil
 	})

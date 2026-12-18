@@ -89,12 +89,21 @@ const (
 	tagDefinitionLookup = "definition.lookup"
 )
 
-// The policies of MySQL's isolation levels. Every read is observed until a level's requirements show which reads
-// need not be; observing more is stricter than MySQL, never weaker.
+// These policies govern SQL observations. B+ tree predicates are independent.
 var (
 	PolicySerializable = IsolationPolicy{Name: "SERIALIZABLE", MVCC: MVCCAlways}
 	// PolicyRepeatableRead is MySQL's default level.
-	PolicyRepeatableRead  = IsolationPolicy{Name: "REPEATABLE-READ", MVCC: MVCCAlways}
+	PolicyRepeatableRead = IsolationPolicy{
+		Name: "REPEATABLE-READ", MVCC: MVCCAlways,
+		// Ordinary reads use the pinned view. Keep explicit observations for
+		// writes, constraint checks, and definitions used to enforce them.
+		Observations: map[string]bool{
+			tagDatabaseRecord:  false,
+			tagTableSchemaRead: false,
+			tagRowScan:         false,
+			tagRowLookup:       false,
+		},
+	}
 	PolicyReadCommitted   = IsolationPolicy{Name: "READ-COMMITTED", MVCC: MVCCPerStatement}
 	PolicyReadUncommitted = IsolationPolicy{Name: "READ-UNCOMMITTED", MVCC: MVCCNever}
 )

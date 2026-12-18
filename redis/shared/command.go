@@ -330,6 +330,11 @@ const (
 	// Key deletion alias (shares DEL's synchronous effects path).
 	CmdUnlink
 
+	// REGISTER.* commands emit scalar merge-rule effects directly.
+	CmdRegisterAdd
+	CmdRegisterMax
+	CmdRegisterLatch
+
 	// CmdMax is a sentinel marking the end of the CommandType enum.
 	// Must remain last. Used to size the registry array.
 	CmdMax
@@ -346,13 +351,15 @@ type ConnHandlerFunc func(cmd *Command, w *Writer, db *Database, conn *Connectio
 
 // Command represents a parsed Redis command
 type Command struct {
-	Type        CommandType
-	Args        [][]byte // All arguments after the command name
-	RawName     []byte   // Original command name (preserved for unknown commands)
-	Transaction any
-	Context     *effects.Context
-	Runtime     *effects.Engine
-	keyScratch  [1]string
+	Type         CommandType
+	Args         [][]byte // All arguments after the command name
+	RawName      []byte   // Original command name (preserved for unknown commands)
+	Transaction  any
+	MemberScoped bool         // A single keyed write covers the command decision on each key.
+	TxnFlags     CommandFlags // Option-specific transaction flags set during validation.
+	Context      *effects.Context
+	Runtime      *effects.Engine
+	keyScratch   [1]string
 }
 
 // Reset clears the command for reuse, preserving slice capacity
@@ -713,6 +720,10 @@ var commandNames = map[string]CommandType{
 	"JSON.TOGGLE":    CmdJSONToggle,
 	"JSON.RESP":      CmdJSONResp,
 	"JSON.DEBUG":     CmdJSONDebug,
+
+	"REGISTER.ADD":   CmdRegisterAdd,
+	"REGISTER.MAX":   CmdRegisterMax,
+	"REGISTER.LATCH": CmdRegisterLatch,
 }
 
 // commandStrings maps CommandType to command name strings
@@ -973,6 +984,9 @@ var commandStrings = map[CommandType]string{
 	CmdJSONToggle:          "json.toggle",
 	CmdJSONResp:            "json.resp",
 	CmdJSONDebug:           "json.debug",
+	CmdRegisterAdd:         "register.add",
+	CmdRegisterMax:         "register.max",
+	CmdRegisterLatch:       "register.latch",
 }
 
 // String returns the command name

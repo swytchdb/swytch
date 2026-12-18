@@ -543,7 +543,11 @@ func (s *Store) buildIndex(ctx *sql.Context, c *effects.Context, tx *txn, def *t
 		if !found {
 			continue
 		}
-		key, unique, err := indexKey(ctx, def, d, row, rowIDOf(def, rowAddr))
+		rowID, err := rowIDOf(def, rowAddr)
+		if err != nil {
+			return err
+		}
+		key, unique, err := indexKey(ctx, def, d, row, rowID)
 		if err != nil {
 			return err
 		}

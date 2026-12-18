@@ -450,6 +450,10 @@ func handleSet(cmd *shared.Command, w *shared.Writer, db *shared.Database) (vali
 	keys = []string{key}
 	valid = true
 
+	if condCount != 0 || getOld || keepTTL {
+		cmd.TxnFlags = shared.FlagTxnWrite
+	}
+
 	runner = func() {
 		snap, tips, exists, wrongType, err := getStringSnapshot(cmd, key)
 		if err != nil {
@@ -1009,6 +1013,11 @@ func handleGetEx(cmd *shared.Command, w *shared.Writer, db *shared.Database) (va
 	keys = []string{key}
 	valid = true
 
+	hasExpiry := expireSeconds > 0 || expireMillis > 0 || expireAt > 0 || expireAtMillis > 0 || persist
+	if hasExpiry {
+		cmd.TxnFlags = shared.FlagTxnWrite
+	}
+
 	runner = func() {
 		snap, tips, exists, wrongType, err := getStringSnapshot(cmd, key)
 		if err != nil {
@@ -1028,8 +1037,6 @@ func handleGetEx(cmd *shared.Command, w *shared.Writer, db *shared.Database) (va
 
 			return
 		}
-
-		hasExpiry := expireSeconds > 0 || expireMillis > 0 || expireAt > 0 || expireAtMillis > 0 || persist
 
 		if hasExpiry {
 			cmd.Context.BeginTx()

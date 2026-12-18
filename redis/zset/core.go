@@ -64,7 +64,8 @@ func getZSetSnapshot(cmd *shared.Command, key string) (snap *pb.ReducedEffect, t
 
 func emitZSetInsert(cmd *shared.Command, key string, member string, score float64) error {
 	return cmd.Context.Emit(&pb.Effect{
-		Key: []byte(key),
+		MemberScoped: cmd.MemberScoped,
+		Key:          []byte(key),
 		Kind: &pb.Effect_Data{Data: &pb.DataEffect{
 			Op:         pb.EffectOp_INSERT_OP,
 			Merge:      pb.MergeRule_LAST_WRITE_WINS,
@@ -77,7 +78,8 @@ func emitZSetInsert(cmd *shared.Command, key string, member string, score float6
 
 func emitZSetIncrBy(cmd *shared.Command, key string, member string, delta float64) error {
 	return cmd.Context.Emit(&pb.Effect{
-		Key: []byte(key),
+		MemberScoped: cmd.MemberScoped,
+		Key:          []byte(key),
 		Kind: &pb.Effect_Data{Data: &pb.DataEffect{
 			Op:         pb.EffectOp_INSERT_OP,
 			Merge:      pb.MergeRule_ADDITIVE_FLOAT,
@@ -90,7 +92,8 @@ func emitZSetIncrBy(cmd *shared.Command, key string, member string, delta float6
 
 func emitZSetRemove(cmd *shared.Command, key string, member string) error {
 	return cmd.Context.Emit(&pb.Effect{
-		Key: []byte(key),
+		MemberScoped: cmd.MemberScoped,
+		Key:          []byte(key),
 		Kind: &pb.Effect_Data{Data: &pb.DataEffect{
 			Op:         pb.EffectOp_REMOVE_OP,
 			Collection: pb.CollectionKind_KEYED,
@@ -243,6 +246,7 @@ parseScoreMembers:
 		pairs = append(pairs, scoreMember{score: score, member: string(remaining[j+1])})
 	}
 
+	cmd.MemberScoped = len(pairs) == 1
 	valid = true
 
 	runner = func() {
@@ -407,6 +411,7 @@ func handleZIncrBy(cmd *shared.Command, w *shared.Writer, db *shared.Database) (
 
 	member := string(cmd.Args[2])
 
+	cmd.MemberScoped = true
 	valid = true
 	runner = func() {
 		snap, _, exists, wrongType, err := getZSetSnapshot(cmd, key)

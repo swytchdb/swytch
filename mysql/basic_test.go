@@ -230,3 +230,138 @@ func TestColumnExpressions(t *testing.T) {
 	c.expect("SELECT COLUMN_NAME, COLUMN_DEFAULT FROM information_schema.COLUMNS WHERE TABLE_NAME = 'e' AND COLUMN_NAME IN ('s', 'u') ORDER BY 1",
 		"[s ]", "[u CURRENT_TIMESTAMP]")
 }
+
+func TestPlannerCardinality(t *testing.T) {
+	s := newTestServer(t)
+	c := s.session()
+	c.exec("CREATE DATABASE shop")
+	c.exec("USE shop")
+	c.exec("CREATE TABLE items (id INT PRIMARY KEY)")
+	db, err := NewProvider(s.store).Database(c.ctx, "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	table, found, err := db.GetTableInsensitive(c.ctx, "items")
+	if !found || err != nil {
+		t.Fatalf("get table: %v", err)
+	}
+	items := table.(*Table)
+	check := func(want uint64) {
+		t.Helper()
+		got, exact, err := items.RowCount(c.ctx)
+		if got != want || exact || err != nil {
+			t.Fatalf("row estimate = %d, exact = %t, err = %v; want %d", got, exact, err, want)
+		}
+	}
+	check(100)
+	c.exec("SELECT id FROM items")
+	check(0)
+	c.exec("INSERT INTO items VALUES (1),(2),(3)")
+	check(3)
+	c.exec("BEGIN")
+	c.exec("DELETE FROM items WHERE id = 2")
+	c.exec("SAVEPOINT s")
+	c.exec("INSERT INTO items VALUES (4),(5)")
+	c.exec("SELECT id FROM items")
+	check(3)
+	c.exec("ROLLBACK TO SAVEPOINT s")
+	c.exec("COMMIT")
+	check(2)
+	c.exec("BEGIN")
+	c.exec("INSERT INTO items VALUES (6)")
+	c.exec("ROLLBACK")
+	check(2)
+	c.expectErr("INSERT INTO items VALUES (7),(1)", "duplicate")
+	check(2)
+	// Model drift from a missed statistics update. A lookup cannot correct it,
+	// but the primary scan has already enumerated all entries even with LIMIT 1.
+	setCardinality(s.store.engine, items.def.addr, 57)
+	c.exec("SELECT id FROM items WHERE id = 1")
+	check(57)
+	c.exec("SELECT id FROM items LIMIT 1")
+	check(2)
+	c.exec("TRUNCATE TABLE items")
+	check(0)
+}
+
+func TestCountVisiblePrimaryEntries(t *testing.T) {
+	s := newTestServer(t)
+	writer, reader := s.session(), s.session()
+	writer.exec("CREATE DATABASE shop")
+	writer.exec("USE shop")
+	reader.exec("USE shop")
+	writer.exec("CREATE TABLE items (id INT PRIMARY KEY, label INT)")
+	const count = "SELECT COUNT(*) FROM items"
+	writer.expect(count, "[0]")
+	writer.exec("INSERT INTO items VALUES (1,NULL),(2,20)")
+	writer.exec("BEGIN")
+	writer.exec("DELETE FROM items WHERE id = 2")
+	writer.exec("INSERT INTO items VALUES (3,30),(4,NULL)")
+	writer.expect(count, "[3]")
+	writer.expect("SELECT COUNT(label) FROM items", "[1]")
+	reader.expect(count, "[2]")
+	writer.exec("ROLLBACK")
+	writer.expect(count, "[2]")
+}
+
+func TestProjectedTableReads(t *testing.T) {
+	s := newTestServer(t)
+	c := s.session()
+	c.exec("CREATE DATABASE shop")
+	c.exec("USE shop")
+	c.exec("CREATE TABLE items (id INT PRIMARY KEY, label VARCHAR(20), rank_no INT, KEY by_rank (rank_no))")
+	c.exec("INSERT INTO items VALUES (1,'one',6),(2,NULL,3),(3,'three',3)")
+	c.expect("SELECT label FROM items WHERE rank_no > 0 ORDER BY id DESC", "[three]", "[<nil>]", "[one]")
+	c.expect("SELECT label FROM items WHERE id = 1", "[one]")
+	c.expect("SELECT label FROM items FORCE INDEX (by_rank) WHERE rank_no = 3 ORDER BY id", "[<nil>]", "[three]")
+	c.expect("SELECT a.label, b.rank_no FROM items a JOIN items b ON b.id = a.id WHERE a.id = 3", "[three 3]")
+	c.exec("UPDATE items SET label = 'two' WHERE id = 2")
+	c.expect("SELECT * FROM items WHERE id = 2", "[2 two 3]")
+
+	db, err := NewProvider(s.store).Database(c.ctx, "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	table, found, err := db.GetTableInsensitive(c.ctx, "items")
+	if !found || err != nil {
+		t.Fatalf("get table: %v", err)
+	}
+	base := table.(*Table)
+	for _, names := range [][]string{{"Rank_No", "LABEL"}, {}} {
+		projected, err := base.WithProjections(c.ctx, names)
+		if err != nil {
+			t.Fatal(err)
+		}
+		view := projected.(*Table)
+		if view.Projections() == nil || len(view.Schema(c.ctx)) != len(names) {
+			t.Fatalf("projection %v has schema %v", names, view.Schema(c.ctx))
+		}
+		rows, err := view.PartitionRows(c.ctx, singlePartition{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		count := 0
+		for {
+			row, err := rows.Next(c.ctx)
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(row) != len(names) || (count == 0 && len(names) > 0 && fmt.Sprint(row) != "[6 one]") {
+				t.Fatalf("columns %v returned %v", names, row)
+			}
+			count++
+		}
+		if err := rows.Close(c.ctx); err != nil {
+			t.Fatal(err)
+		}
+		if count != 3 {
+			t.Fatalf("columns %v returned %d rows", names, count)
+		}
+	}
+	if len(base.Schema(c.ctx)) != 3 || base.Projections() != nil {
+		t.Fatal("projecting changed the base table")
+	}
+}

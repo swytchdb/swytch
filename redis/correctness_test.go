@@ -26,7 +26,9 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -442,18 +444,6 @@ func (c *redisClient) hincrby(key, field string, delta int64) string {
 	return c.readReply()
 }
 
-func (c *redisClient) flushdb() string {
-	c.sendCommand("FLUSHDB")
-
-	return c.readReply()
-}
-
-func (c *redisClient) flushall() string {
-	c.sendCommand("FLUSHALL")
-
-	return c.readReply()
-}
-
 func (c *redisClient) dbsize() int64 {
 	c.sendCommand("DBSIZE")
 
@@ -516,7 +506,6 @@ func startRedisTestServer(t *testing.T) (addr string, cleanup func()) {
 		subs := h.dbManager.Subscriptions
 		eng.OnKeyDataAdded = func(key string) { subs.Notify([]byte(key)) }
 		eng.OnKeyDeleted = func(key string) { subs.NotifyAllWaiters([]byte(key)) }
-		eng.OnFlushAll = func() { subs.NotifyAll() }
 	}
 
 	if err := server.Start(); err != nil {
@@ -555,9 +544,6 @@ func startRedisTestServerWithEffects(t *testing.T) (addr string, cleanup func())
 		}
 		eng.OnKeyDeleted = func(key string) {
 			subs.NotifyAllWaiters([]byte(key))
-		}
-		eng.OnFlushAll = func() {
-			subs.NotifyAll()
 		}
 	}
 
@@ -1524,9 +1510,6 @@ func TestCorrectness_FiveKeysInFiveKeysOut(t *testing.T) {
 
 		c := newRedisClient(t, addr)
 		defer c.close()
-
-		// Flush to start clean
-		c.flushdb()
 
 		// Create 5 keys: a (with TTL), t, e, s, foo (no TTL)
 		c.set("a", "c")
@@ -2779,54 +2762,28 @@ func TestCorrectness_DBSize(t *testing.T) {
 	}
 }
 
-func TestCorrectness_FlushDB(t *testing.T) {
-	{
-		addr, cleanup := startRedisTestServer(t)
-		defer cleanup()
+func TestCorrectness_FlushUnsupported(t *testing.T) {
+	addr, cleanup := startRedisTestServer(t)
+	defer cleanup()
+	c := newRedisClient(t, addr)
+	defer c.close()
 
-		c := newRedisClient(t, addr)
-		defer c.close()
-
-		c.set("key1", "value1")
-		c.set("key2", "value2")
-
-		if resp := c.flushdb(); resp != "OK" {
-			t.Errorf("expected OK, got %q", resp)
-		}
-
-		if size := c.dbsize(); size != 0 {
-			t.Errorf("expected 0 after flush, got %d", size)
-		}
-
-		// Verify key doesn't exist
-		if val := c.get("key1"); val != "(nil)" {
-			t.Errorf("expected (nil), got %q", val)
+	c.set("key", "value")
+	for _, command := range []string{"FLUSHDB", "FLUSHALL"} {
+		for _, mode := range [][]string{nil, {"SYNC"}, {"ASYNC"}} {
+			args := append([]string{command}, mode...)
+			c.sendCommand(args...)
+			if got := c.readReply(); got != "-ERR "+command+" is not supported" {
+				t.Fatalf("%v returned %q", args, got)
+			}
+			if got := c.get("key"); got != "value" {
+				t.Fatalf("GET after %v returned %q", args, got)
+			}
 		}
 	}
 }
 
-func TestCorrectness_FlushAll(t *testing.T) {
-	{
-		addr, cleanup := startRedisTestServer(t)
-		defer cleanup()
-
-		c := newRedisClient(t, addr)
-		defer c.close()
-
-		c.set("key0", "value0")
-		c.set("key1", "value1")
-
-		if resp := c.flushall(); resp != "OK" {
-			t.Errorf("expected OK, got %q", resp)
-		}
-
-		if size := c.dbsize(); size != 0 {
-			t.Errorf("expected 0 keys after FLUSHALL, got %d", size)
-		}
-	}
-}
-
-func TestCorrectness_FlushKeyspace(t *testing.T) {
+func TestCorrectness_KeyspaceHidesSystemKeys(t *testing.T) {
 	addr, cleanup := startRedisTestServer(t)
 	defer cleanup()
 	c := newRedisClient(t, addr)
@@ -2835,88 +2792,28 @@ func TestCorrectness_FlushKeyspace(t *testing.T) {
 	if got := c.set(effects.ClusterSafetyKey, "safe"); got != "OK" {
 		t.Fatalf("setting the cluster safety key returned %q", got)
 	}
-	for range 2 {
-		if got := c.flushdb(); got != "OK" {
-			t.Fatalf("FLUSHDB returned %q", got)
-		}
-		c.sendCommand("RANDOMKEY")
-		if got := c.readReply(); got != "(nil)" {
-			t.Fatalf("RANDOMKEY after flush returned %q", got)
-		}
-		c.set("new", "value")
-		if got := c.dbsize(); got != 1 {
-			t.Fatalf("DBSIZE after SET returned %d", got)
-		}
-		if got := c.keys("*"); got != "new" {
-			t.Fatalf("KEYS returned %q", got)
-		}
-		c.sendCommand("SCAN", "0")
-		if got := c.readReply(); got != "0,new" {
-			t.Fatalf("SCAN returned %q", got)
-		}
-		c.sendCommand("RANDOMKEY")
-		if got := c.readReply(); got != "new" {
-			t.Fatalf("RANDOMKEY returned %q", got)
-		}
-		c.sendCommand("INFO", "KEYSPACE")
-		if got := c.readReply(); !strings.Contains(got, "db0:keys=1,") {
-			t.Fatalf("INFO KEYSPACE returned %q", got)
-		}
+	c.sendCommand("RANDOMKEY")
+	if got := c.readReply(); got != "(nil)" {
+		t.Fatalf("RANDOMKEY returned %q", got)
 	}
-}
-
-func TestCorrectness_FlushDB_ThenReuse(t *testing.T) {
-	addr, cleanup := startRedisTestServerWithEffects(t)
-	defer cleanup()
-
-	c := newRedisClient(t, addr)
-	defer c.close()
-
-	// Create a list with 3 elements
-	c.sendCommand("LPUSH", "mylist", "a")
-	c.readReply()
-	c.sendCommand("LPUSH", "mylist", "b")
-	c.readReply()
-	c.sendCommand("LPUSH", "mylist", "c")
-	c.readReply()
-
-	// Also set a scalar key
-	c.set("mykey", "before")
-
-	// Verify list length
-	c.sendCommand("LLEN", "mylist")
-
-	if resp := c.readIntReply(); resp != 3 {
-		t.Fatalf("expected 3 before flush, got %d", resp)
+	c.set("new", "value")
+	if got := c.dbsize(); got != 1 {
+		t.Fatalf("DBSIZE after SET returned %d", got)
 	}
-
-	// Flush
-	if resp := c.flushdb(); resp != "OK" {
-		t.Fatalf("expected OK, got %q", resp)
+	if got := c.keys("*"); got != "new" {
+		t.Fatalf("KEYS returned %q", got)
 	}
-
-	// Verify keys are gone
-	if val := c.get("mykey"); val != "(nil)" {
-		t.Fatalf("expected (nil) for mykey after flush, got %q", val)
+	c.sendCommand("SCAN", "0")
+	if got := c.readReply(); got != "0,new" {
+		t.Fatalf("SCAN returned %q", got)
 	}
-
-	// Reuse the same key names
-	c.sendCommand("LPUSH", "mylist", "x")
-	c.readReply()
-	c.sendCommand("LPUSH", "mylist", "y")
-	c.readReply()
-	c.set("mykey", "after")
-
-	// List should have exactly 2, not contaminated by pre-flush state
-	c.sendCommand("LLEN", "mylist")
-
-	if resp := c.readIntReply(); resp != 2 {
-		t.Fatalf("expected 2 after flush+reuse, got %d", resp)
+	c.sendCommand("RANDOMKEY")
+	if got := c.readReply(); got != "new" {
+		t.Fatalf("RANDOMKEY returned %q", got)
 	}
-
-	// Scalar should have new value
-	if val := c.get("mykey"); val != "after" {
-		t.Fatalf("expected 'after', got %q", val)
+	c.sendCommand("INFO", "KEYSPACE")
+	if got := c.readReply(); !strings.Contains(got, "db0:keys=1,") {
+		t.Fatalf("INFO KEYSPACE returned %q", got)
 	}
 }
 
@@ -3152,43 +3049,106 @@ func TestCorrectness_ConcurrentClients(t *testing.T) {
 	}
 }
 
-func TestCorrectness_ConcurrentIncr(t *testing.T) {
-	{
-		addr, cleanup := startRedisTestServer(t)
-		defer cleanup()
-
+// Use separate connections and release all clients together. Each worker
+// owns its reply slice until all commands have finished.
+func concurrentReplies(t *testing.T, addr string, clients, calls int, command func(*redisClient, int) string) [][]string {
+	t.Helper()
+	replies := make([][]string, clients)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range clients {
 		c := newRedisClient(t, addr)
-		c.set("counter", "0")
-		c.close()
+		replies[i] = make([]string, calls)
+		wg.Go(func() {
+			defer c.close()
+			<-start
+			for j := range calls {
+				replies[i][j] = command(c, i)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	return replies
+}
 
-		const (
-			numClients     = 10
-			incrsPerClient = 100
-		)
-
-		var wg sync.WaitGroup
-
-		for range numClients {
-			wg.Go(func() {
-				client := newRedisClient(t, addr)
-				defer client.close()
-
-				for range incrsPerClient {
-					client.incr("counter")
-				}
-			})
+func TestCorrectness_ConcurrentIncr(t *testing.T) {
+	// Keep the full effect and frontier trace when a concurrent read fails.
+	trace, err := os.CreateTemp("", "swytch-incr-*.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(trace, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() {
+		slog.SetDefault(previous)
+		if err := trace.Close(); err != nil {
+			t.Error(err)
 		}
-
-		wg.Wait()
-
-		// Verify final count
-		c2 := newRedisClient(t, addr)
-		defer c2.close()
-
-		expected := strconv.Itoa(numClients * incrsPerClient)
-		if val := c2.get("counter"); val != expected {
-			t.Errorf("expected %s, got %q", expected, val)
+		if t.Failed() {
+			t.Logf("INCR debug trace: %s", trace.Name())
+		} else if err := os.Remove(trace.Name()); err != nil {
+			t.Error(err)
 		}
+	})
+
+	addr, cleanup := startRedisTestServer(t)
+	defer cleanup()
+	c := newRedisClient(t, addr)
+	defer c.close()
+	if got := c.set("counter", "0"); got != "OK" {
+		t.Fatalf("SET counter: %q", got)
+	}
+
+	const clients, calls = 10, 100
+	const total = clients * calls
+	replies := concurrentReplies(t, addr, clients, calls, func(c *redisClient, _ int) string {
+		return c.incr("counter")
+	})
+	final := c.get("counter")
+	if final != strconv.Itoa(total) {
+		t.Errorf("final counter = %q, want %d", final, total)
+	}
+	seen := make([]bool, total+1)
+	distinct := 0
+	for _, results := range replies {
+		for _, reply := range results {
+			n, err := strconv.Atoi(reply)
+			if err != nil || n < 1 || n > total {
+				t.Fatalf("invalid INCR reply %q, final counter = %s", reply, final)
+			}
+			if !seen[n] {
+				seen[n] = true
+				distinct++
+			}
+		}
+	}
+	if distinct != total {
+		t.Errorf("INCR returned %d distinct values for %d increments, final counter = %s", distinct, total, final)
+	}
+}
+
+func TestCorrectness_ConcurrentSetNX(t *testing.T) {
+	addr, cleanup := startRedisTestServer(t)
+	defer cleanup()
+	c := newRedisClient(t, addr)
+	defer c.close()
+
+	replies := concurrentReplies(t, addr, 32, 1, func(c *redisClient, i int) string {
+		return c.setNX("winner", strconv.Itoa(i))
+	})
+	var winners []string
+	for i, results := range replies {
+		switch results[0] {
+		case "1":
+			winners = append(winners, strconv.Itoa(i))
+		case "0":
+		default:
+			t.Fatalf("invalid SETNX reply %q", results[0])
+		}
+	}
+	if stored := c.get("winner"); len(winners) != 1 || winners[0] != stored {
+		t.Errorf("SETNX reported %d winners %v, stored %q", len(winners), winners, stored)
 	}
 }
 
@@ -3434,26 +3394,6 @@ func TestCorrectness_SpecialCharKeys(t *testing.T) {
 			if val := c.get(key); val != "value" {
 				t.Errorf("failed for key %q: got %q", key, val)
 			}
-		}
-	}
-}
-
-func TestCorrectness_NewItemsAfterFlush(t *testing.T) {
-	{
-		addr, cleanup := startRedisTestServer(t)
-		defer cleanup()
-
-		c := newRedisClient(t, addr)
-		defer c.close()
-
-		c.set("foo", "old")
-		c.flushdb()
-
-		// Set new value after flush
-		c.set("foo", "new")
-
-		if val := c.get("foo"); val != "new" {
-			t.Errorf("expected new value after flush, got %q", val)
 		}
 	}
 }

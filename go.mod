@@ -4,7 +4,7 @@ go 1.27.3
 
 require (
 	github.com/dolthub/go-mysql-server v0.0.0-00010101000000-000000000000
-	github.com/dolthub/vitess v0.0.0-20261201205907-4b5932442d40
+	github.com/dolthub/vitess v0.0.0-20261217000049-fab100f61921
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/jeroenrinzema/psql-wire v0.20.0
 	github.com/prometheus/client_golang v1.25.0
@@ -29,7 +29,7 @@ require (
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/cockroachdb/apd/v3 v3.2.3 // indirect
 	github.com/dolthub/flatbuffers/v23 v23.3.3-dh.2 // indirect
-	github.com/dolthub/go-icu-regex v0.0.0-20260610153742-72563bc7ca83 // indirect
+	github.com/dolthub/go-icu-regex v0.0.0-20261215145740-ba906af35fe7 // indirect
 	github.com/dolthub/jsonpath v0.0.2-0.20261106005357-131d88a5ca62 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
@@ -74,11 +74,11 @@ require (
 	modernc.org/libc v1.80.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
-	modernc.org/sqlite v1.63.0 // indirect
+	modernc.org/sqlite v1.64.0 // indirect
 )
 
 replace github.com/swytchdb/engine => ../engine
 
-replace github.com/dolthub/go-mysql-server => ../go-mysql-server
+replace github.com/dolthub/go-mysql-server => github.com/swytchdb/go-mysql-server v0.0.0-20261218101443-a7efb0cb692c
 
-replace github.com/dolthub/vitess => ../vitess
+replace github.com/dolthub/vitess => github.com/swytchdb/vitess v0.0.0-20261218100916-c81c6c872dd4

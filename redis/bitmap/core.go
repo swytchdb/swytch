@@ -1116,7 +1116,12 @@ func handleBitOp(cmd *shared.Command, w *shared.Writer, db *shared.Database) (va
 
 		// Store result as a SCALAR string (like Redis does).
 		// This preserves exact byte length including trailing zero bytes.
-		destSnap, destTips, _, _, _ := getBitmapSnapshot(cmd, destKey)
+		destSnap, destTips, _, _, err := getBitmapSnapshot(cmd, destKey)
+		if err != nil {
+			w.WriteError(err.Error())
+
+			return
+		}
 
 		var tips []effects.Tip
 		if destTips != nil {
@@ -1348,12 +1353,14 @@ func handleBitField(cmd *shared.Command, w *shared.Writer, db *shared.Database) 
 		return
 	}
 
+	for _, sc := range subCmds {
+		if sc.op != bitfieldGet {
+			cmd.TxnFlags = shared.FlagTxnWrite
+			break
+		}
+	}
 	valid = true
 	runner = func() {
-		lock := cmd.Runtime.GetLock(key)
-		lock.Lock()
-		defer lock.Unlock()
-
 		snap, tips, _, wrongType, err := getBitmapSnapshot(cmd, key)
 		if err != nil {
 			w.WriteError(err.Error())

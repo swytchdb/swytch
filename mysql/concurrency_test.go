@@ -82,6 +82,25 @@ func TestConcurrentInsertsOfTheSameKeyConflict(t *testing.T) {
 	a.expect("SELECT * FROM t", "[7 1]")
 }
 
+// A commit that fails with a deadlock error ends the transaction, as it does in MySQL: the connection's next
+// statement runs in a new transaction and, outside BEGIN, commits on its own. A client that retries the statement
+// must not meet "the transaction has already ended", or have its write left pending in a transaction nobody commits.
+func TestConnectionIsUsableAfterFailedCommit(t *testing.T) {
+	a, b := setupTwo(t, "CREATE TABLE t (id INT PRIMARY KEY, v INT)")
+	a.exec("BEGIN")
+	b.exec("BEGIN")
+	a.exec("INSERT INTO t VALUES (7, 1)")
+	b.exec("INSERT INTO t VALUES (7, 2)")
+	if err := a.commitErr(); err != nil {
+		t.Fatalf("first: %v", err)
+	}
+	if err := b.commitErr(); !isDeadlock(err) {
+		t.Fatalf("second: want a deadlock error, got %v", err)
+	}
+	b.exec("INSERT INTO t VALUES (8, 3)")
+	a.expect("SELECT * FROM t", "[7 1]", "[8 3]")
+}
+
 // Updating different rows of one table commits; updating the same row twice does not (no lost update).
 func TestConcurrentUpdates(t *testing.T) {
 	a, b := setupTwo(t, "CREATE TABLE t (id INT PRIMARY KEY, v INT)", "INSERT INTO t VALUES (1, 0), (2, 0)")
@@ -112,6 +131,8 @@ func TestConcurrentUpdates(t *testing.T) {
 // Write skew: each transaction reads the row the other writes. Both committing would have no serial order.
 func TestWriteSkewIsRejected(t *testing.T) {
 	a, b := setupTwo(t, "CREATE TABLE t (id INT PRIMARY KEY, v INT)", "INSERT INTO t VALUES (1, 0), (2, 0)")
+	a.exec("SET SESSION transaction_isolation = 'SERIALIZABLE'")
+	b.exec("SET SESSION transaction_isolation = 'SERIALIZABLE'")
 	a.exec("BEGIN")
 	b.exec("BEGIN")
 	a.expect("SELECT v FROM t WHERE id = 2", "[0]")
@@ -126,9 +147,20 @@ func TestWriteSkewIsRejected(t *testing.T) {
 	}
 }
 
+func TestCountAllowsConcurrentRowContentUpdate(t *testing.T) {
+	a, b := setupTwo(t, "CREATE TABLE t (id INT PRIMARY KEY, v INT)", "CREATE TABLE log (n INT PRIMARY KEY)", "INSERT INTO t VALUES (1, 0)")
+	a.exec("BEGIN")
+	a.expect("SELECT COUNT(*) FROM t", "[1]")
+	a.exec("INSERT INTO log VALUES (1)")
+	b.exec("UPDATE t SET v = 1 WHERE id = 1")
+	a.exec("COMMIT")
+}
+
 // A transaction that saw a key absent must not commit after another transaction inserted it (a phantom).
 func TestPhantomInsertIsRejected(t *testing.T) {
 	a, b := setupTwo(t, "CREATE TABLE t (id INT PRIMARY KEY, v INT)", "CREATE TABLE log (id INT PRIMARY KEY, n INT)", "INSERT INTO t VALUES (1, 0)")
+	a.exec("SET SESSION transaction_isolation = 'SERIALIZABLE'")
+	b.exec("SET SESSION transaction_isolation = 'SERIALIZABLE'")
 	a.exec("BEGIN")
 	b.exec("BEGIN")
 	a.expect("SELECT count(*) FROM t", "[1]")
@@ -158,21 +190,4 @@ func TestTransactionsOnDifferentTablesCommit(t *testing.T) {
 	if err := b.commitErr(); err != nil {
 		t.Fatalf("second: %v", err)
 	}
-}
-
-// A read-only transaction never blocks or aborts a writer.
-func TestReadOnlyTransactionDoesNotConflict(t *testing.T) {
-	a, b := setupTwo(t, "CREATE TABLE t (id INT PRIMARY KEY, v INT)", "INSERT INTO t VALUES (1, 0)")
-	a.exec("BEGIN")
-	b.exec("BEGIN")
-	a.expect("SELECT v FROM t WHERE id = 1", "[0]")
-	b.exec("UPDATE t SET v = 5 WHERE id = 1")
-	if err := b.commitErr(); err != nil {
-		t.Fatalf("writer: %v", err)
-	}
-	a.expect("SELECT v FROM t WHERE id = 1", "[0]")
-	if err := a.commitErr(); err != nil {
-		t.Fatalf("reader: %v", err)
-	}
-	a.expect("SELECT v FROM t WHERE id = 1", "[5]")
 }

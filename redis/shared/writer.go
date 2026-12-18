@@ -140,13 +140,25 @@ func (w *Writer) WriteSimpleString(s string) {
 	w.buf.Write(crlf)
 }
 
+// RESP simple errors occupy one line, including when a message or echoed
+// command argument contains a line break.
+func (w *Writer) finishSimpleError(start int) {
+	body := w.buf.Bytes()[start+1:]
+	for i, b := range body {
+		if b == '\r' || b == '\n' {
+			body[i] = ' '
+		}
+	}
+	w.buf.Write(crlf)
+	w.recordError(start)
+}
+
 // WriteError writes a RESP error (-ERR message\r\n)
 func (w *Writer) WriteError(msg string) {
 	start := w.buf.Len()
 	w.buf.WriteByte(RESPError)
 	w.buf.WriteString(msg)
-	w.buf.Write(crlf)
-	w.recordError(start)
+	w.finishSimpleError(start)
 
 	// Track error statistics
 	if w.stats != nil {
@@ -167,8 +179,7 @@ func (w *Writer) WriteErrorf(format string, args ...any) {
 	w.buf.WriteString("ERR ")
 	// Simple formatting without fmt to avoid allocation
 	w.buf.WriteString(format)
-	w.buf.Write(crlf)
-	w.recordError(start)
+	w.finishSimpleError(start)
 
 	// Track error statistics
 	if w.stats != nil {
@@ -450,8 +461,7 @@ func (w *Writer) WriteWrongNumArguments(cmd string) {
 	w.buf.WriteString("ERR wrong number of arguments for '")
 	w.buf.WriteString(cmd)
 	w.buf.WriteString("' command")
-	w.buf.Write(crlf)
-	w.recordError(start)
+	w.finishSimpleError(start)
 }
 
 // WriteWrongNumArgs writes the wrong number of arguments error
@@ -461,8 +471,7 @@ func (w *Writer) WriteWrongNumArgs(cmd string) {
 	w.buf.WriteString("ERR wrong number of args for '")
 	w.buf.WriteString(cmd)
 	w.buf.WriteString("' command")
-	w.buf.Write(crlf)
-	w.recordError(start)
+	w.finishSimpleError(start)
 }
 
 // WriteUnknownCommand writes the unknown command error
@@ -489,8 +498,7 @@ func (w *Writer) WriteUnknownCommand(cmd string, args [][]byte) {
 		}
 	}
 
-	w.buf.Write(crlf)
-	w.recordError(start)
+	w.finishSimpleError(start)
 }
 
 // WriteSyntaxError writes a syntax error

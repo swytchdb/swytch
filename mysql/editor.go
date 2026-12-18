@@ -25,6 +25,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/dolthub/go-mysql-server/sql"
@@ -39,7 +40,9 @@ type editor struct {
 	table *Table
 	// statements are the savepoints of the statements this editor is part of, innermost last. GMS completes IGNORE
 	// statements row by row, and nests trigger statements, so statements can begin again before the editor closes.
-	statements []*effects.ContextSavepoint
+	statements    []transactionSavepoint
+	sequence      *sequenceBlock
+	sequenceOwner *txn
 }
 
 var _ sql.TableEditor = (*editor)(nil)
@@ -53,7 +56,11 @@ func (e *editor) def() *tableDef { return e.table.def }
 // transaction, including writes of other editors of the same statement (triggers, cascades).
 func (e *editor) StatementBegin(ctx *sql.Context) {
 	_ = e.store().inTxn(ctx, false, func(t *txn, c *effects.Context) error {
-		e.statements = append(e.statements, c.TakeSavepoint())
+		if e.sequence != nil && e.sequenceOwner == nil {
+			e.sequenceOwner = t
+			t.sequenceEditors = append(t.sequenceEditors, e)
+		}
+		e.statements = append(e.statements, t.savepoint())
 		return nil
 	})
 }
@@ -66,7 +73,7 @@ func (e *editor) DiscardChanges(ctx *sql.Context, _ error) error {
 	sp := e.statements[len(e.statements)-1]
 	e.statements = e.statements[:len(e.statements)-1]
 	return e.store().inTxn(ctx, false, func(t *txn, c *effects.Context) error {
-		c.RestoreSavepoint(sp)
+		t.restore(sp)
 		return nil
 	})
 }
@@ -80,7 +87,23 @@ func (e *editor) StatementComplete(*sql.Context) error {
 }
 
 // Close implements sql.Closer. Writes are already part of the transaction.
-func (e *editor) Close(*sql.Context) error { return nil }
+func (e *editor) Close(*sql.Context) error {
+	if t := e.sequenceOwner; t != nil {
+		t.mu.Lock()
+		t.sequenceEditors = slices.DeleteFunc(t.sequenceEditors, func(active *editor) bool { return active == e })
+		e.sequenceOwner = nil
+		t.mu.Unlock()
+	}
+	return nil
+}
+
+func (t *Table) insertEditor(ctx *sql.Context) *editor {
+	e := t.editor(ctx)
+	if t.def.autoIncrement >= 0 {
+		e.sequence = &sequenceBlock{}
+	}
+	return e
+}
 
 // Insert implements sql.RowInserter.
 func (e *editor) Insert(ctx *sql.Context, row sql.Row) error {
@@ -152,13 +175,16 @@ func (e *editor) insertRow(ctx *sql.Context, c *effects.Context, t *txn, row sql
 		if err != nil {
 			return err
 		}
-		return v2.Open(contentAddress(def.addr)).Put(c, ck, []byte(addr))
+		if err := v2.Open(contentAddress(def.addr)).Put(c, ck, []byte(addr)); err != nil {
+			return err
+		}
 	}
+	t.changeRowCount(def.addr, 1)
 	return nil
 }
 
-// lookup reads the row a unique key points to. The lookup observes the key, present or absent, so a concurrent
-// insert of the same key conflicts with this transaction whatever its isolation policy.
+// lookup reads the row a unique key points to. When read observations are disabled,
+// the subsequent index mutation carries the key predicate for competing inserts.
 func (e *editor) lookup(ctx *sql.Context, c *effects.Context, t *txn, tree *v2.Tree, key []byte) (sql.Row, bool, error) {
 	addr, found, err := tree.Get(c, key)
 	if err != nil || !found {
@@ -186,7 +212,10 @@ func (e *editor) Update(ctx *sql.Context, old, row sql.Row) error {
 			return err
 		}
 		addr := string(node.Address())
-		rowID := rowIDOf(def, addr)
+		rowID, err := rowIDOf(def, addr)
+		if err != nil {
+			return err
+		}
 
 		newKey, err := primaryKey(ctx, def, row, rowID)
 		if err != nil {
@@ -235,7 +264,7 @@ func (e *editor) Update(ctx *sql.Context, old, row sql.Row) error {
 			return err
 		}
 		if !bytes.Equal(oldKey, newKey) {
-			if _, err := primary.Delete(c, oldKey); err != nil {
+			if err := deleteIndexEntry(c, primary, oldKey, def.name, primaryIndexName); err != nil {
 				return err
 			}
 			if err := primary.Put(c, newKey, []byte(addr)); err != nil {
@@ -247,7 +276,7 @@ func (e *editor) Update(ctx *sql.Context, old, row sql.Row) error {
 				continue
 			}
 			tree := v2.Open(indexAddress(def.addr, def.indexes[i].id))
-			if _, err := tree.Delete(c, ch.old); err != nil {
+			if err := deleteIndexEntry(c, tree, ch.old, def.name, def.indexes[i].name); err != nil {
 				return err
 			}
 			if err := tree.Put(c, ch.new, []byte(addr)); err != nil {
@@ -265,7 +294,7 @@ func (e *editor) Update(ctx *sql.Context, old, row sql.Row) error {
 				return err
 			}
 			if !bytes.Equal(oc, nc) {
-				if _, err := content.Delete(c, oc); err != nil {
+				if err := deleteIndexEntry(c, content, oc, def.name, "content"); err != nil {
 					return err
 				}
 				if err := content.Put(c, nc, []byte(addr)); err != nil {
@@ -302,12 +331,15 @@ func (e *editor) Delete(ctx *sql.Context, row sql.Row) error {
 func (e *editor) deleteRow(ctx *sql.Context, c *effects.Context, t *txn, stored sql.Row, key []byte, node *graph.Node[*graph.Composite]) error {
 	def := e.def()
 	addr := string(node.Address())
-	rowID := rowIDOf(def, addr)
+	rowID, err := rowIDOf(def, addr)
+	if err != nil {
+		return err
+	}
 	node.Delete()
 	if err := emitNode(c, newGraph(), node, deleteKind); err != nil {
 		return err
 	}
-	if _, err := v2.Open(primaryAddress(def.addr)).Delete(c, key); err != nil {
+	if err := deleteIndexEntry(c, v2.Open(primaryAddress(def.addr)), key, def.name, primaryIndexName); err != nil {
 		return err
 	}
 	for _, ix := range def.indexes {
@@ -318,7 +350,7 @@ func (e *editor) deleteRow(ctx *sql.Context, c *effects.Context, t *txn, stored 
 		if err != nil {
 			return err
 		}
-		if _, err := v2.Open(indexAddress(def.addr, ix.id)).Delete(c, k); err != nil {
+		if err := deleteIndexEntry(c, v2.Open(indexAddress(def.addr, ix.id)), k, def.name, ix.name); err != nil {
 			return err
 		}
 	}
@@ -327,10 +359,11 @@ func (e *editor) deleteRow(ctx *sql.Context, c *effects.Context, t *txn, stored 
 		if err != nil {
 			return err
 		}
-		if _, err := v2.Open(contentAddress(def.addr)).Delete(c, ck); err != nil {
+		if err := deleteIndexEntry(c, v2.Open(contentAddress(def.addr)), ck, def.name, "content"); err != nil {
 			return err
 		}
 	}
+	t.changeRowCount(def.addr, -1)
 	return nil
 }
 
@@ -380,7 +413,8 @@ func (e *editor) locate(ctx *sql.Context, c *effects.Context, t *txn, row sql.Ro
 			return nil, nil, nil, err
 		}
 		if equal {
-			return rowIDOf(def, string(entry.Value)), node, stored, nil
+			id, err := rowIDOf(def, string(entry.Value))
+			return id, node, stored, err
 		}
 	}
 	return nil, nil, nil, sql.ErrDeleteRowNotFound.New()
@@ -399,13 +433,15 @@ func rowsEqual(ctx *sql.Context, schema sql.Schema, a, b sql.Row) (bool, error) 
 	return true, nil
 }
 
-// rowIDOf returns the row identity in a row address of the table.
-func rowIDOf(def *tableDef, addr string) []byte {
-	for n := 1; n <= len(addr); n++ {
-		id := []byte(addr[len(addr)-n:])
-		if rowAddress(def.addr, id) == addr {
-			return id
-		}
+// A located row must have an entry in every applicable index. A silent
+// miss would allow the statement to commit with a stale index.
+func deleteIndexEntry(c *effects.Context, tree *v2.Tree, key []byte, table, index string) error {
+	found, err := tree.Delete(c, key)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("table %s: missing entry in index %s", table, index)
 	}
 	return nil
 }

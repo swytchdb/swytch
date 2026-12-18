@@ -72,7 +72,7 @@ func (d *Database) foreignKeys(ctx *sql.Context, keep func(sql.ForeignKeyConstra
 			return err
 		}
 		for _, e := range entries {
-			node, err := newGraph().GetNode(string(e.Value), c, catalog.ForeignKeyType)
+			node, err := newGraph().GetNodeForPredicate(string(e.Value), c, catalog.ForeignKeyType)
 			if err != nil {
 				return err
 			}

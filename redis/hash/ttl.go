@@ -1455,6 +1455,9 @@ func handleHGetEx(cmd *shared.Command, w *shared.Writer, db *shared.Database) (v
 		return
 	}
 
+	if expireMode != "" || persist {
+		cmd.TxnFlags = shared.FlagTxnWrite
+	}
 	valid = true
 	runner = func() {
 		// Compute expireAt based on mode

@@ -145,6 +145,7 @@ func handleGeoRadius(cmd *shared.Command, w *shared.Writer, db *shared.Database)
 
 	// Build keys list
 	if destKey != "" {
+		cmd.TxnFlags = shared.FlagTxnObserve
 		keys = []string{destKey, sourceKey}
 	} else {
 		keys = []string{sourceKey}
@@ -238,6 +239,7 @@ func handleGeoRadiusByMember(cmd *shared.Command, w *shared.Writer, db *shared.D
 
 	// Build keys list
 	if destKey != "" {
+		cmd.TxnFlags = shared.FlagTxnObserve
 		keys = []string{destKey, sourceKey}
 	} else {
 		keys = []string{sourceKey}

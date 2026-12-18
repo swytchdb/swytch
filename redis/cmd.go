@@ -260,6 +260,10 @@ Examples:
 	effectsCfg.MemoryLimit = maxMemory
 	effectsCfg.MemoryLimitPercent = maxMemoryPct
 
+	// Keep the cluster secret out of the service command line.
+	if effectsCfg.ClusterPassphrase == "" && effectsCfg.Cloud == "" {
+		effectsCfg.ClusterPassphrase = os.Getenv("SWYTCH_REDIS_CLUSTER_PASSPHRASE")
+	}
 	effectsCfg.Port = *port
 	if err := InitializeEffects(effectsCfg); err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to initialize effects log: %v\n", err)

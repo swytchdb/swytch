@@ -17,56 +17,130 @@
  * along with Swytch. If not, see <https://www.gnu.org/licenses/>.
  */
 
-// Command swytch-mysql serves the MySQL protocol over a single standalone engine, for development and conformance
-// runs. Accounts are kept in memory, with the superuser root@'%' (password from -root-password).
-//
-// Usage: swytch-mysql [-root-password jet] <listen address>
+// Command swytch-mysql serves MySQL over a standalone or clustered engine.
+// Accounts are local to the node. Cluster members share the SQL catalog.
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"log"
 	"net/http"
 	_ "net/http/pprof"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
+	"github.com/dolthub/go-mysql-server/sql"
 	"github.com/dolthub/go-mysql-server/sql/mysql_db"
-	"github.com/swytchdb/engine/effects"
+	"github.com/swytchdb/engine/beacon"
+	"github.com/swytchdb/engine/cluster"
+	"github.com/swytchdb/engine/tracing"
 
 	"github.com/swytchdb/swytch/mysql"
 )
 
 func main() {
-	rootPassword := flag.String("root-password", "jet", "password of root@'%'")
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() (err error) {
+	password := os.Getenv("SWYTCH_MYSQL_ROOT_PASSWORD")
+	passphrase := os.Getenv("SWYTCH_CLUSTER_PASSPHRASE")
+	if password == "" && passphrase == "" {
+		password = "jet"
+	}
+	flag.StringVar(&password, "root-password", password, "password of root@'%' (defaults to SWYTCH_MYSQL_ROOT_PASSWORD)")
+	var cfg beacon.RuntimeConfig
+	cfg.ClusterPassphrase = passphrase
+	flag.StringVar(&cfg.JoinAddr, "join", "", "cluster seed host or address (requires SWYTCH_CLUSTER_PASSPHRASE)")
+	flag.IntVar(&cfg.ClusterPort, "cluster-port", 7380, "QUIC cluster port")
+	flag.StringVar(&cfg.AdvertiseAddr, "advertise-addr", "", "address advertised to peers (host:port)")
+	flag.StringVar(&cfg.DataDir, "data-dir", "", "engine disk tier directory")
+	memoryLimitMB := flag.Int64("memory-limit-mb", 0, "resident cache budget of the engine in MiB; 0 is unbounded")
 	pprofAddr := flag.String("pprof", "", "serve net/http/pprof on this address (development only)")
+	endpoint := flag.String("otel-endpoint", "", "OTLP HTTP trace collector (host:port); empty disables tracing")
+	insecure := flag.Bool("otel-insecure", false, "use HTTP instead of HTTPS for OTLP")
+	duration := flag.Duration("otel-duration", 0, "stop tracing after this interval (zero traces until shutdown)")
 	flag.Parse()
-	if *pprofAddr != "" {
-		go func() { fmt.Fprintln(os.Stderr, http.ListenAndServe(*pprofAddr, nil)) }()
-	}
 	if flag.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: swytch-mysql [-root-password password] <listen address>")
-		os.Exit(2)
+		return fmt.Errorf("usage: swytch-mysql [flags] <listen address>")
 	}
-	engine := effects.NewEngine(effects.EngineConfig{DefaultMode: effects.SafeMode, BuildVersion: "1.8.0"})
-	defer engine.Close()
-	store := mysql.NewStore(engine)
-	if err := store.Bootstrap(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+	if cfg.JoinAddr != "" && passphrase == "" {
+		return fmt.Errorf("-join requires SWYTCH_CLUSTER_PASSPHRASE")
+	}
+	if password == "" {
+		return fmt.Errorf("set SWYTCH_MYSQL_ROOT_PASSWORD")
+	}
+	if *pprofAddr != "" {
+		go func() { log.Print(http.ListenAndServe(*pprofAddr, nil)) }()
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	cfg.MemoryLimit = *memoryLimitMB << 20
+	cluster.Version = "1.8.0"
+	rt, err := beacon.NewRuntime(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		err = errors.Join(err, rt.Stop())
+	}()
+	if *endpoint != "" {
+		shutdown := tracing.Init(ctx, tracing.Config{Endpoint: *endpoint, Insecure: *insecure, ServiceName: "swytch-mysql", NodeID: uint64(rt.Engine.NodeID())})
+		stopTracing := func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := shutdown(ctx); err != nil {
+				log.Printf("stop tracing: %v", err)
+			}
+		}
+		if *duration > 0 {
+			timer := time.AfterFunc(*duration, stopTracing)
+			defer timer.Stop()
+		}
+		defer stopTracing()
+	}
+	store := mysql.NewStore(rt.Engine)
+	// A failed discovery can fall back to solo mode. Only a seed may
+	// initialize a new catalog; a joiner must never mint a second root.
+	if cfg.JoinAddr == "" || cfg.JoinAddr == cfg.AdvertiseAddr {
+		if err := store.Bootstrap(); err != nil {
+			return err
+		}
+	} else if len(rt.Beacon.Members()) < 2 {
+		return fmt.Errorf("no cluster peer found through %s", cfg.JoinAddr)
 	}
 	sqlEngine, vars := mysql.NewSQLEngine(store)
+	defer func() {
+		err = errors.Join(err, sqlEngine.Close())
+	}()
+	if err := vars.System.AssignValues(sql.NewContextWithVariables(ctx, vars), map[string]any{"secure_file_priv": "/nonexistent/swytch-mysql"}); err != nil {
+		return err
+	}
 	mdb := sqlEngine.Analyzer.Catalog.MySQLDb
 	mdb.SetPersister(&mysql_db.NoopPersister{})
 	ed := mdb.Editor()
-	mdb.AddSuperUser(ed, "root", "%", *rootPassword)
+	mdb.AddSuperUser(ed, "root", "%", password)
 	ed.Close()
 	server, err := mysql.NewServer(store, sqlEngine, vars, flag.Arg(0))
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		return err
 	}
-	if err := server.Start(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+	done := make(chan error, 1)
+	go func() { done <- server.Start() }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		if err := server.Close(); err != nil {
+			return err
+		}
+		return <-done
 	}
 }

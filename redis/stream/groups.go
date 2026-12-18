@@ -1174,6 +1174,11 @@ parseRGStreams:
 		}
 	}
 
+	// Do not retain a transactional view across a blocking wait.
+	if block < 0 || !hasNewOnly {
+		cmd.Context.BeginTx()
+	}
+
 	if claimMinIdle >= 0 && hasNewOnly {
 		tryClaimStreams := func() ([]streamResultWithClaim, bool) {
 			results, noGrp, wrongT, err := doXReadGroupClaim(cmd, streamKeys, useNewOnly, groupName, consumerName, count, noAck, claimMinIdle)

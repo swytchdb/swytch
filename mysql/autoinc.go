@@ -29,7 +29,7 @@ import (
 
 // A table's AUTO_INCREMENT counter is the next value to hand out. As in MySQL, handing out a value is not part of the
 // inserting transaction: values are never handed out twice, and a value whose transaction rolls back is not reused.
-// Each allocation is its own short transaction, so concurrent inserters conflict only on the counter, for as long
+// Each reservation is its own short transaction, so concurrent inserters conflict only on the counter, for as long
 // as it takes to advance it, never on the rest of their transactions.
 
 const sequenceNextField = "next"
@@ -39,7 +39,7 @@ var _ sql.AutoIncrementTable = (*Table)(nil)
 // readSequence reads a table's counter node. A table whose counter was never written starts at 1.
 func readSequence(c *effects.Context, table string) (*graph.Node[*graph.Composite], uint64, error) {
 	addr := sequenceAddress(table)
-	node, err := newGraph().GetNode(addr, c, graph.CompositeType)
+	node, err := newGraph().GetNodeForPredicate(addr, c, graph.CompositeType)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -95,25 +95,80 @@ func (t *Table) GetNextAutoIncrementValue(ctx *sql.Context, given any) (uint64, 
 		}
 		want = v.(uint64)
 	}
-	var out uint64
+	if tx, ok := ctx.GetTransaction().(*Transaction); ok {
+		var out uint64
+		err := tx.t.with(func(*effects.Context) error {
+			var block *sequenceBlock
+			for i := len(tx.t.sequenceEditors) - 1; i >= 0; i-- {
+				editor := tx.t.sequenceEditors[i]
+				if editor.def().addr == t.def.addr {
+					block = editor.sequence
+					break
+				}
+			}
+			var err error
+			out, err = t.allocateSequence(ctx, block, want, given != nil)
+			return err
+		})
+		return out, err
+	}
+	return t.allocateSequence(ctx, nil, want, given != nil)
+}
+
+// An insert editor owns [next, end). Its first allocation reserves one ID, so a
+// single-row statement advances the counter exactly once. Longer inserts grow
+// their reservations to amortize counter transactions, including explicit IDs.
+type sequenceBlock struct {
+	next, end, size uint64
+}
+
+func (t *Table) allocateSequence(ctx *sql.Context, block *sequenceBlock, want uint64, explicit bool) (uint64, error) {
+	if block != nil {
+		if explicit && want < block.end {
+			block.next = max(block.next, want+1)
+			return want, nil
+		}
+		if !explicit && block.next < block.end {
+			id := block.next
+			block.next++
+			return id, nil
+		}
+	}
+	size := uint64(1)
+	if block != nil {
+		size = max(1, min(256, block.size*2))
+	}
+	var out, end, firstUnused uint64
 	err := t.db.store.retry(func(c *effects.Context) (bool, error) {
 		node, next, err := readSequence(c, t.def.addr)
 		if err != nil {
 			return false, err
 		}
-		if given == nil {
-			out = next
-			if next == ^uint64(0) {
+		out = next
+		if explicit {
+			out = want
+			if want < next {
+				end, firstUnused = next, next // the interval below next belongs to earlier reservations
 				return false, nil
 			}
-			return true, writeSequence(c, node, next+1)
 		}
-		out = want
-		if want < next || want == ^uint64(0) {
+		if out == ^uint64(0) {
+			end, firstUnused = out, out
 			return false, nil
 		}
-		return true, writeSequence(c, node, want+1)
+		end = out + min(size, ^uint64(0)-out)
+		// Near the column limit, avoid consuming its remaining valid IDs as gaps.
+		if end-out > 1 && t.def.autoIncrement >= 0 {
+			if _, inRange, err := t.def.schema.Schema[t.def.autoIncrement].Type.Convert(ctx, end-1); err != nil || inRange != sql.InRange {
+				end = out + 1
+			}
+		}
+		firstUnused = out + 1
+		return true, writeSequence(c, node, end)
 	})
+	if err == nil && block != nil {
+		block.next, block.end, block.size = firstUnused, end, size
+	}
 	return out, err
 }
 

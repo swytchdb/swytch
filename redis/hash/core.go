@@ -53,7 +53,8 @@ func getHashSnapshot(cmd *shared.Command, key string) (snap *pb.ReducedEffect, t
 
 func emitHashInsert(cmd *shared.Command, key string, field []byte, value []byte) error {
 	return cmd.Context.Emit(&pb.Effect{
-		Key: []byte(key),
+		MemberScoped: cmd.MemberScoped,
+		Key:          []byte(key),
 		Kind: &pb.Effect_Data{Data: &pb.DataEffect{
 			Op:         pb.EffectOp_INSERT_OP,
 			Merge:      pb.MergeRule_LAST_WRITE_WINS,
@@ -66,7 +67,8 @@ func emitHashInsert(cmd *shared.Command, key string, field []byte, value []byte)
 
 func emitHashIncrInt(cmd *shared.Command, key string, field []byte, delta int64) error {
 	return cmd.Context.Emit(&pb.Effect{
-		Key: []byte(key),
+		MemberScoped: cmd.MemberScoped,
+		Key:          []byte(key),
 		Kind: &pb.Effect_Data{Data: &pb.DataEffect{
 			Op:         pb.EffectOp_INSERT_OP,
 			Merge:      pb.MergeRule_ADDITIVE_INT,
@@ -79,7 +81,8 @@ func emitHashIncrInt(cmd *shared.Command, key string, field []byte, delta int64)
 
 func emitHashIncrFloat(cmd *shared.Command, key string, field []byte, delta float64) error {
 	return cmd.Context.Emit(&pb.Effect{
-		Key: []byte(key),
+		MemberScoped: cmd.MemberScoped,
+		Key:          []byte(key),
 		Kind: &pb.Effect_Data{Data: &pb.DataEffect{
 			Op:         pb.EffectOp_INSERT_OP,
 			Merge:      pb.MergeRule_ADDITIVE_FLOAT,
@@ -92,7 +95,8 @@ func emitHashIncrFloat(cmd *shared.Command, key string, field []byte, delta floa
 
 func emitHashRemove(cmd *shared.Command, key string, field []byte) error {
 	return cmd.Context.Emit(&pb.Effect{
-		Key: []byte(key),
+		MemberScoped: cmd.MemberScoped,
+		Key:          []byte(key),
 		Kind: &pb.Effect_Data{Data: &pb.DataEffect{
 			Op:         pb.EffectOp_REMOVE_OP,
 			Collection: pb.CollectionKind_KEYED,
@@ -220,6 +224,7 @@ func handleHSet(cmd *shared.Command, w *shared.Writer, db *shared.Database) (val
 	key := string(cmd.Args[0])
 	fieldValues := cmd.Args[1:]
 	keys = []string{key}
+	cmd.MemberScoped = len(fieldValues) == 2
 	valid = true
 
 	runner = func() {
@@ -286,6 +291,7 @@ func handleHSetNX(cmd *shared.Command, w *shared.Writer, db *shared.Database) (v
 	field := string(cmd.Args[1])
 	value := cmd.Args[2]
 	keys = []string{key}
+	cmd.MemberScoped = true
 	valid = true
 
 	runner = func() {
@@ -340,6 +346,7 @@ func handleHDel(cmd *shared.Command, w *shared.Writer, db *shared.Database) (val
 
 	key := string(cmd.Args[0])
 	keys = []string{key}
+	cmd.MemberScoped = len(cmd.Args) == 2
 	valid = true
 
 	runner = func() {
@@ -676,6 +683,7 @@ func handleHMSet(cmd *shared.Command, w *shared.Writer, db *shared.Database) (va
 	key := string(cmd.Args[0])
 	fieldValues := cmd.Args[1:]
 	keys = []string{key}
+	cmd.MemberScoped = len(fieldValues) == 2
 	valid = true
 
 	runner = func() {
@@ -735,6 +743,7 @@ func handleHIncrBy(cmd *shared.Command, w *shared.Writer, db *shared.Database) (
 	}
 
 	keys = []string{key}
+	cmd.MemberScoped = true
 	valid = true
 
 	runner = func() {
@@ -829,6 +838,7 @@ func handleHIncrByFloat(cmd *shared.Command, w *shared.Writer, db *shared.Databa
 	}
 
 	keys = []string{key}
+	cmd.MemberScoped = true
 	valid = true
 
 	runner = func() {

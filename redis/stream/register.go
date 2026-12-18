@@ -26,23 +26,23 @@ import (
 func init() {
 	shared.RegisterModuleCommands(
 		// Non-blocking stream commands
-		shared.ModuleEntry{Cmd: shared.CmdXAdd, Entry: &shared.CommandEntry{Handler: handleXAdd, Keys: shared.KeysFirst, Flags: shared.FlagWrite}},
+		shared.ModuleEntry{Cmd: shared.CmdXAdd, Entry: &shared.CommandEntry{Handler: handleXAdd, Keys: shared.KeysFirst, Flags: shared.FlagWrite | shared.FlagTxnWrite}},
 		shared.ModuleEntry{Cmd: shared.CmdXLen, Entry: &shared.CommandEntry{Handler: handleXLen}},
 		shared.ModuleEntry{Cmd: shared.CmdXRange, Entry: &shared.CommandEntry{Handler: handleXRange}},
 		shared.ModuleEntry{Cmd: shared.CmdXRevRange, Entry: &shared.CommandEntry{Handler: handleXRevRange}},
-		shared.ModuleEntry{Cmd: shared.CmdXGroup, Entry: &shared.CommandEntry{Handler: handleXGroup, Keys: shared.KeysFirst, Flags: shared.FlagWrite}},
-		shared.ModuleEntry{Cmd: shared.CmdXAck, Entry: &shared.CommandEntry{Handler: handleXAck, Keys: shared.KeysFirst, Flags: shared.FlagWrite}},
+		shared.ModuleEntry{Cmd: shared.CmdXGroup, Entry: &shared.CommandEntry{Handler: handleXGroup, Keys: shared.KeysFirst, Flags: shared.FlagWrite | shared.FlagTxnObserve}},
+		shared.ModuleEntry{Cmd: shared.CmdXAck, Entry: &shared.CommandEntry{Handler: handleXAck, Keys: shared.KeysFirst, Flags: shared.FlagWrite | shared.FlagTxnObserve}},
 		shared.ModuleEntry{Cmd: shared.CmdXPending, Entry: &shared.CommandEntry{Handler: handleXPending}},
 		shared.ModuleEntry{Cmd: shared.CmdXTrim, Entry: &shared.CommandEntry{Handler: handleXTrim, Keys: shared.KeysFirst, Flags: shared.FlagWrite}},
 		shared.ModuleEntry{Cmd: shared.CmdXDel, Entry: &shared.CommandEntry{Handler: handleXDel, Keys: shared.KeysFirst, Flags: shared.FlagWrite}},
 		shared.ModuleEntry{Cmd: shared.CmdXInfo, Entry: &shared.CommandEntry{Handler: handleXInfo}},
 		shared.ModuleEntry{Cmd: shared.CmdXSetId, Entry: &shared.CommandEntry{Handler: handleXSetId, Keys: shared.KeysFirst, Flags: shared.FlagWrite}},
 		shared.ModuleEntry{Cmd: shared.CmdXDelEx, Entry: &shared.CommandEntry{Handler: handleXDelEx, Keys: shared.KeysFirst, Flags: shared.FlagWrite}},
-		shared.ModuleEntry{Cmd: shared.CmdXAckDel, Entry: &shared.CommandEntry{Handler: handleXAckDel, Keys: shared.KeysFirst, Flags: shared.FlagWrite}},
+		shared.ModuleEntry{Cmd: shared.CmdXAckDel, Entry: &shared.CommandEntry{Handler: handleXAckDel, Keys: shared.KeysFirst, Flags: shared.FlagWrite | shared.FlagTxnObserve}},
 		shared.ModuleEntry{Cmd: shared.CmdXClaim, Entry: &shared.CommandEntry{Handler: handleXClaim, Keys: shared.KeysFirst, Flags: shared.FlagWrite}},
 		shared.ModuleEntry{Cmd: shared.CmdXAutoClaim, Entry: &shared.CommandEntry{Handler: handleXAutoClaim, Keys: shared.KeysFirst, Flags: shared.FlagWrite}},
-		shared.ModuleEntry{Cmd: shared.CmdXIdmpRecord, Entry: &shared.CommandEntry{Handler: handleXIdmpRecord, Keys: shared.KeysFirst, Flags: shared.FlagWrite}},
-		shared.ModuleEntry{Cmd: shared.CmdXCfgSet, Entry: &shared.CommandEntry{Handler: handleXCfgSet, Keys: shared.KeysFirst, Flags: shared.FlagWrite}},
+		shared.ModuleEntry{Cmd: shared.CmdXIdmpRecord, Entry: &shared.CommandEntry{Handler: handleXIdmpRecord, Keys: shared.KeysFirst, Flags: shared.FlagWrite | shared.FlagTxnObserve}},
+		shared.ModuleEntry{Cmd: shared.CmdXCfgSet, Entry: &shared.CommandEntry{Handler: handleXCfgSet, Keys: shared.KeysFirst, Flags: shared.FlagWrite | shared.FlagTxnObserve}},
 
 		// Blocking stream commands
 		shared.ModuleEntry{Cmd: shared.CmdXRead, Entry: &shared.CommandEntry{

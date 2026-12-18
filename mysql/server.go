@@ -36,5 +36,5 @@ func NewSQLEngine(store *Store) (*sqle.Engine, *sql.EngineVariables) {
 
 // NewServer returns a MySQL server over engine, listening on addr.
 func NewServer(store *Store, engine *sqle.Engine, vars *sql.EngineVariables, addr string) (*server.Server, error) {
-	return server.NewServer(server.Config{Protocol: "tcp", Address: addr}, engine, sql.ContextFactoryWithVariables(vars), NewSessionBuilder(store, vars), nil)
+	return server.NewServerWithHandler(server.Config{Protocol: "tcp", Address: addr}, engine, sql.ContextFactoryWithVariables(vars), NewSessionBuilder(store, vars), nil, withRetries)
 }

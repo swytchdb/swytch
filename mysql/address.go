@@ -23,6 +23,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -93,6 +94,17 @@ func newID() string {
 	return hex.EncodeToString(b[:])
 }
 
+const rowIDSize = 20
+
+func rowIDOf(def *tableDef, addr string) ([]byte, error) {
+	owner, path, ok := keytrie.SplitInternalKey(addr)
+	id, row := strings.CutPrefix(path, "r/")
+	if !ok || owner != def.addr || !row || len(id) != rowIDSize {
+		return nil, fmt.Errorf("table %s: invalid row address", def.name)
+	}
+	return []byte(id), nil
+}
+
 var lastRowTime atomic.Int64
 
 // rowIDs allocates row identities without coordination: the time, the node and a per-process sequence. Identities
@@ -113,7 +125,7 @@ func (r *rowIDs) next() []byte {
 			break
 		}
 	}
-	id := make([]byte, 20)
+	id := make([]byte, rowIDSize)
 	binary.BigEndian.PutUint64(id[0:8], uint64(now))
 	binary.BigEndian.PutUint64(id[8:16], r.node)
 	binary.BigEndian.PutUint32(id[16:20], r.seq.Add(1))

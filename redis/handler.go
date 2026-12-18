@@ -24,8 +24,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/swytchdb/engine/beacon"
@@ -40,16 +40,17 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
-	_ "github.com/swytchdb/swytch/redis/bitmap" // Register bitmap module commands via init()
-	_ "github.com/swytchdb/swytch/redis/geo"    // Register geo module commands via init()
-	_ "github.com/swytchdb/swytch/redis/hash"   // Register hash module commands via init()
-	_ "github.com/swytchdb/swytch/redis/hll"    // Register hll module commands via init()
-	_ "github.com/swytchdb/swytch/redis/json"   // Register RedisJSON module commands via init()
-	_ "github.com/swytchdb/swytch/redis/list"   // Register list module commands via init()
-	_ "github.com/swytchdb/swytch/redis/set"    // Register set module commands via init()
-	_ "github.com/swytchdb/swytch/redis/str"    // Register string/key/expiry module commands via init()
-	_ "github.com/swytchdb/swytch/redis/stream" // Register stream module commands via init()
-	_ "github.com/swytchdb/swytch/redis/zset"   // Register zset module commands via init()
+	_ "github.com/swytchdb/swytch/redis/bitmap"   // Register bitmap module commands via init()
+	_ "github.com/swytchdb/swytch/redis/geo"      // Register geo module commands via init()
+	_ "github.com/swytchdb/swytch/redis/hash"     // Register hash module commands via init()
+	_ "github.com/swytchdb/swytch/redis/hll"      // Register hll module commands via init()
+	_ "github.com/swytchdb/swytch/redis/json"     // Register RedisJSON module commands via init()
+	_ "github.com/swytchdb/swytch/redis/list"     // Register list module commands via init()
+	_ "github.com/swytchdb/swytch/redis/register" // Register REGISTER.* module commands via init()
+	_ "github.com/swytchdb/swytch/redis/set"      // Register set module commands via init()
+	_ "github.com/swytchdb/swytch/redis/str"      // Register string/key/expiry module commands via init()
+	_ "github.com/swytchdb/swytch/redis/stream"   // Register stream module commands via init()
+	_ "github.com/swytchdb/swytch/redis/zset"     // Register zset module commands via init()
 )
 
 // HandlerConfig contains configuration for the handler
@@ -167,9 +168,6 @@ func NewHandler(cfg HandlerConfig) *Handler {
 		}
 		cfg.Engine.OnKeyDeleted = func(key string) {
 			subs.NotifyAllWaiters([]byte(key))
-		}
-		cfg.Engine.OnFlushAll = func() {
-			subs.NotifyAll()
 		}
 	}
 
@@ -618,20 +616,18 @@ func (h *Handler) ExecuteInto(cmd *shared.Command, w *shared.Writer, conn *share
 	}
 
 	if valid {
-		// Per-key striped lock to serialize local access and prevent
-		// transaction abort storms on hot keys.
-		var keyLock *sync.Mutex
-
-		if cmd.Runtime != nil && entry.Keys != nil && !conn.InTransaction {
-			if tracing.Enabled() {
-				_, lockSpan := tracing.Tracer().Start(ctx, "handler.key_lock")
-				defer lockSpan.End()
+		flags := entry.Flags | cmd.TxnFlags
+		implicit := cmd.Context != nil && !conn.InTransaction && flags&(shared.FlagTxnWrite|shared.FlagTxnObserve) != 0
+		maxTxnRetries := 10
+		if implicit {
+			maxTxnRetries = 32
+			previous := cmd.Context.TxnOpts()
+			defer cmd.Context.SetTxnOpts(previous)
+			opts := effects.ContextWith(effects.MvccViewTransactionalScope)
+			if flags&shared.FlagTxnObserve != 0 {
+				opts |= effects.ContextWith(effects.EmitReadObservations)
 			}
-
-			if fwdKeys := entry.Keys(cmd); len(fwdKeys) > 0 {
-				keyLock = cmd.Runtime.GetLock(fwdKeys[0])
-				keyLock.Lock()
-			}
+			cmd.Context.SetTxnOpts(opts)
 		}
 
 		var runSpan trace.Span
@@ -639,17 +635,30 @@ func (h *Handler) ExecuteInto(cmd *shared.Command, w *shared.Writer, conn *share
 			_, runSpan = tracing.Tracer().Start(ctx, "handler.run")
 		}
 
-		const maxTxnRetries = 10
-
 		for attempt := 0; ; attempt++ {
 			savedLen := w.Buffer().Len()
 
+			if implicit {
+				// A runner can capture values derived from the aborted snapshot.
+				if attempt > 0 {
+					valid, _, runner = entry.Handler(cmd, w, db)
+					if !valid {
+						break
+					}
+				}
+				cmd.Context.BeginTx()
+			}
 			runDataCommand(entry, cmd, w, runner)
 
 			if cmd.Context != nil && !conn.InTransaction {
 				err := cmd.Context.Flush()
 				if errors.Is(err, effects.ErrTxnAborted) && attempt < maxTxnRetries {
 					w.Buffer().Truncate(savedLen)
+					if implicit {
+						// Spread competitors across a 1–32 ms window before
+						// selecting the next snapshot. No lock is held here.
+						time.Sleep(rand.N(time.Millisecond << min(attempt, 5)))
+					}
 
 					continue
 				}
@@ -666,10 +675,6 @@ func (h *Handler) ExecuteInto(cmd *shared.Command, w *shared.Writer, conn *share
 
 		if runSpan != nil {
 			runSpan.End()
-		}
-
-		if keyLock != nil {
-			keyLock.Unlock()
 		}
 	}
 

@@ -46,19 +46,19 @@ func init() {
 		shared.ModuleEntry{Cmd: shared.CmdZDiff, Entry: &shared.CommandEntry{Handler: handleZDiff}},
 
 		// Sorted set write commands
-		shared.ModuleEntry{Cmd: shared.CmdZAdd, Entry: &shared.CommandEntry{Handler: handleZAdd, Keys: shared.KeysFirst, Flags: shared.FlagWrite}},
-		shared.ModuleEntry{Cmd: shared.CmdZRem, Entry: &shared.CommandEntry{Handler: handleZRem, Keys: shared.KeysFirst, Flags: shared.FlagWrite}},
-		shared.ModuleEntry{Cmd: shared.CmdZIncrBy, Entry: &shared.CommandEntry{Handler: handleZIncrBy, Keys: shared.KeysFirst, Flags: shared.FlagWrite}},
+		shared.ModuleEntry{Cmd: shared.CmdZAdd, Entry: &shared.CommandEntry{Handler: handleZAdd, Keys: shared.KeysFirst, Flags: shared.FlagWrite | shared.FlagTxnWrite}},
+		shared.ModuleEntry{Cmd: shared.CmdZRem, Entry: &shared.CommandEntry{Handler: handleZRem, Keys: shared.KeysFirst, Flags: shared.FlagWrite | shared.FlagTxnWrite}},
+		shared.ModuleEntry{Cmd: shared.CmdZIncrBy, Entry: &shared.CommandEntry{Handler: handleZIncrBy, Keys: shared.KeysFirst, Flags: shared.FlagWrite | shared.FlagTxnWrite}},
 		shared.ModuleEntry{Cmd: shared.CmdZPopMin, Entry: &shared.CommandEntry{Handler: handleZPopMin, Keys: shared.KeysFirst, Flags: shared.FlagWrite}},
 		shared.ModuleEntry{Cmd: shared.CmdZPopMax, Entry: &shared.CommandEntry{Handler: handleZPopMax, Keys: shared.KeysFirst, Flags: shared.FlagWrite}},
-		shared.ModuleEntry{Cmd: shared.CmdZMPop, Entry: &shared.CommandEntry{Handler: handleZMPop, Keys: func(cmd *shared.Command) []string { return shared.KeysNumkeysAtOffset(cmd, 0) }, Flags: shared.FlagWrite}},
-		shared.ModuleEntry{Cmd: shared.CmdZRemRangeByScore, Entry: &shared.CommandEntry{Handler: handleZRemRangeByScore, Keys: shared.KeysFirst, Flags: shared.FlagWrite}},
-		shared.ModuleEntry{Cmd: shared.CmdZRemRangeByRank, Entry: &shared.CommandEntry{Handler: handleZRemRangeByRank, Keys: shared.KeysFirst, Flags: shared.FlagWrite}},
-		shared.ModuleEntry{Cmd: shared.CmdZRemRangeByLex, Entry: &shared.CommandEntry{Handler: handleZRemRangeByLex, Keys: shared.KeysFirst, Flags: shared.FlagWrite}},
-		shared.ModuleEntry{Cmd: shared.CmdZUnionStore, Entry: &shared.CommandEntry{Handler: handleZUnionStore, Keys: shared.KeysFirst, Flags: shared.FlagWrite}},
-		shared.ModuleEntry{Cmd: shared.CmdZInterStore, Entry: &shared.CommandEntry{Handler: handleZInterStore, Keys: shared.KeysFirst, Flags: shared.FlagWrite}},
-		shared.ModuleEntry{Cmd: shared.CmdZDiffStore, Entry: &shared.CommandEntry{Handler: handleZDiffStore, Keys: shared.KeysFirst, Flags: shared.FlagWrite}},
-		shared.ModuleEntry{Cmd: shared.CmdZRangeStore, Entry: &shared.CommandEntry{Handler: handleZRangeStore, Keys: shared.KeysFirstTwo, Flags: shared.FlagWrite}},
+		shared.ModuleEntry{Cmd: shared.CmdZMPop, Entry: &shared.CommandEntry{Handler: handleZMPop, Keys: func(cmd *shared.Command) []string { return shared.KeysNumkeysAtOffset(cmd, 0) }, Flags: shared.FlagWrite | shared.FlagTxnObserve}},
+		shared.ModuleEntry{Cmd: shared.CmdZRemRangeByScore, Entry: &shared.CommandEntry{Handler: handleZRemRangeByScore, Keys: shared.KeysFirst, Flags: shared.FlagWrite | shared.FlagTxnWrite}},
+		shared.ModuleEntry{Cmd: shared.CmdZRemRangeByRank, Entry: &shared.CommandEntry{Handler: handleZRemRangeByRank, Keys: shared.KeysFirst, Flags: shared.FlagWrite | shared.FlagTxnWrite}},
+		shared.ModuleEntry{Cmd: shared.CmdZRemRangeByLex, Entry: &shared.CommandEntry{Handler: handleZRemRangeByLex, Keys: shared.KeysFirst, Flags: shared.FlagWrite | shared.FlagTxnWrite}},
+		shared.ModuleEntry{Cmd: shared.CmdZUnionStore, Entry: &shared.CommandEntry{Handler: handleZUnionStore, Keys: shared.KeysFirst, Flags: shared.FlagWrite | shared.FlagTxnObserve}},
+		shared.ModuleEntry{Cmd: shared.CmdZInterStore, Entry: &shared.CommandEntry{Handler: handleZInterStore, Keys: shared.KeysFirst, Flags: shared.FlagWrite | shared.FlagTxnObserve}},
+		shared.ModuleEntry{Cmd: shared.CmdZDiffStore, Entry: &shared.CommandEntry{Handler: handleZDiffStore, Keys: shared.KeysFirst, Flags: shared.FlagWrite | shared.FlagTxnObserve}},
+		shared.ModuleEntry{Cmd: shared.CmdZRangeStore, Entry: &shared.CommandEntry{Handler: handleZRangeStore, Keys: shared.KeysFirstTwo, Flags: shared.FlagWrite | shared.FlagTxnObserve}},
 
 		// Blocking sorted set commands
 		shared.ModuleEntry{Cmd: shared.CmdBZPopMin, Entry: &shared.CommandEntry{

@@ -77,19 +77,7 @@ func handleExpire(cmd *shared.Command, w *shared.Writer, db *shared.Database) (v
 			return
 		}
 
-		if seconds < 0 {
-			if err := emitDeleteKey(cmd, key, tips); err != nil {
-				w.WriteError(err.Error())
-
-				return
-			}
-
-			w.WriteOne()
-
-			return
-		}
-
-		newExp := time.Now().Add(time.Duration(seconds) * time.Second)
+		newExp := time.UnixMilli(time.Now().UnixMilli() + seconds*1000)
 		finalExpire(newExp, snap, nx, xx, gt, lt, w, cmd, key, tips)
 	}
 
@@ -100,6 +88,16 @@ func finalExpire(newExpireMs time.Time, snap *pb.ReducedEffect, nx bool, xx bool
 	if !shouldSetExpire(newExpireMs, snap.GetExpiresAt(), nx, xx, gt, lt) {
 		w.WriteZero()
 
+		return
+	}
+
+	if !newExpireMs.After(time.Now()) {
+		if err := emitDeleteKey(cmd, key, tips); err != nil {
+			w.WriteError(err.Error())
+			return
+		}
+
+		w.WriteOne()
 		return
 	}
 
@@ -171,18 +169,6 @@ func handleExpireAt(cmd *shared.Command, w *shared.Writer, db *shared.Database) 
 			return
 		}
 
-		if timestamp*1000 <= time.Now().UnixMilli() {
-			if err := emitDeleteKey(cmd, key, tips); err != nil {
-				w.WriteError(err.Error())
-
-				return
-			}
-
-			w.WriteOne()
-
-			return
-		}
-
 		newExpireMs := timestamp * 1000
 		finalExpire(time.UnixMilli(newExpireMs), snap, nx, xx, gt, lt, w, cmd, key, tips)
 	}
@@ -238,18 +224,6 @@ func handlePExpire(cmd *shared.Command, w *shared.Writer, db *shared.Database) (
 			return
 		}
 
-		if millis < 0 {
-			if err := emitDeleteKey(cmd, key, tips); err != nil {
-				w.WriteError(err.Error())
-
-				return
-			}
-
-			w.WriteOne()
-
-			return
-		}
-
 		newExpireMs := time.Now().UnixMilli() + millis
 		finalExpire(time.UnixMilli(newExpireMs), snap, nx, xx, gt, lt, w, cmd, key, tips)
 	}
@@ -294,18 +268,6 @@ func handlePExpireAt(cmd *shared.Command, w *shared.Writer, db *shared.Database)
 
 		if snap == nil {
 			w.WriteZero()
-
-			return
-		}
-
-		if timestamp <= time.Now().UnixMilli() {
-			if err := emitDeleteKey(cmd, key, tips); err != nil {
-				w.WriteError(err.Error())
-
-				return
-			}
-
-			w.WriteOne()
 
 			return
 		}

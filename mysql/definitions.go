@@ -105,7 +105,7 @@ func (d *Database) dropDefinition(ctx *sql.Context, kind uint8, name string, mis
 }
 
 func readDefinition(c *effects.Context, policy IsolationPolicy, tag, addr string) (*catalog.Definition, error) {
-	node, err := newGraph().GetNode(addr, c, catalog.DefinitionType)
+	node, err := newGraph().GetNodeForPredicate(addr, c, catalog.DefinitionType)
 	if err != nil {
 		return nil, err
 	}

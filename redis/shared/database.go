@@ -37,7 +37,7 @@ type DatabaseManager struct {
 
 	// Subscriptions manages blocking command wake signals. Waiters register
 	// locally; wake signals arrive through the engine's OnKeyDataAdded /
-	// OnKeyDeleted / OnFlushAll callbacks, which fire for both local flushes
+	// OnKeyDeleted callbacks, which fire for both local writes
 	// and remote effect arrivals.
 	Subscriptions *SubscriptionManager[struct{}]
 }

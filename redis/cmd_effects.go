@@ -174,14 +174,6 @@ func InitializeCluster(cfg *EffectsConfig, handler shared.CommandHandler) error 
 
 		subs.NotifyAllWaiters([]byte(key))
 	}
-	origFlushAll := engine.OnFlushAll
-	engine.OnFlushAll = func() {
-		if origFlushAll != nil {
-			origFlushAll()
-		}
-
-		subs.NotifyAll()
-	}
 
 	// Serialization-mode forwarding needs the handler to execute
 	// forwarded commands locally.

@@ -37,8 +37,8 @@ func init() {
 		shared.ModuleEntry{Cmd: shared.CmdBitFieldRO, Entry: &shared.CommandEntry{Handler: handleBitFieldRO}},
 
 		// Bitmap write commands
-		shared.ModuleEntry{Cmd: shared.CmdSetBit, Entry: &shared.CommandEntry{Handler: handleSetBit, Keys: shared.KeysFirst, Flags: shared.FlagWrite}},
-		shared.ModuleEntry{Cmd: shared.CmdBitOp, Entry: &shared.CommandEntry{Handler: handleBitOp, Keys: shared.KeysAll, Flags: shared.FlagWrite}},
+		shared.ModuleEntry{Cmd: shared.CmdSetBit, Entry: &shared.CommandEntry{Handler: handleSetBit, Keys: shared.KeysFirst, Flags: shared.FlagWrite | shared.FlagTxnWrite}},
+		shared.ModuleEntry{Cmd: shared.CmdBitOp, Entry: &shared.CommandEntry{Handler: handleBitOp, Keys: shared.KeysAll, Flags: shared.FlagWrite | shared.FlagTxnObserve}},
 		shared.ModuleEntry{Cmd: shared.CmdBitField, Entry: &shared.CommandEntry{Handler: handleBitField, Keys: shared.KeysFirst, Flags: shared.FlagWrite}},
 	)
 }
