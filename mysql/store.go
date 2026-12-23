@@ -20,6 +20,7 @@
 package mysql
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -34,8 +35,12 @@ import (
 
 // Store is the SQL catalog and data of one engine.
 type Store struct {
-	engine *effects.Engine
-	rowIDs rowIDs
+	// Closing the listener leaves accepted connections live. Let their
+	// admitted commands finish concurrently before the final checkpoint.
+	commands sync.RWMutex
+	stopping bool
+	engine   *effects.Engine
+	rowIDs   rowIDs
 	// defs caches decoded table definitions by address and version. A definition is read (and observed) in every
 	// transaction that uses it; the cache only saves decoding it again.
 	defs sync.Map // defKey -> *tableDef
@@ -55,7 +60,7 @@ func NewStore(engine *effects.Engine) *Store {
 
 // Bootstrap creates the database directory if no node has created it yet.
 func (s *Store) Bootstrap() error {
-	return s.retry(func(c *effects.Context) (bool, error) {
+	return s.retry(context.Background(), func(c *effects.Context) (bool, error) {
 		tree, err := v2.Create(c, databasesAddress, v2.Options{})
 		if errors.Is(err, v2.ErrExists) {
 			return false, nil
@@ -69,28 +74,20 @@ func (s *Store) Bootstrap() error {
 
 // retry runs f in its own transaction, again from the start whenever a concurrent transaction wins. f reports
 // whether it wrote anything.
-func (s *Store) retry(f func(c *effects.Context) (bool, error)) error {
-	for attempt := 0; ; attempt++ {
+func (s *Store) retry(ctx context.Context, f func(c *effects.Context) (bool, error)) error {
+	return retryTransaction(ctx, nil, func(_ int) (bool, error) {
 		c := s.engine.NewContext()
 		c.BeginTx()
 		wrote, err := f(c)
-		if err != nil {
+		if err != nil || !wrote {
 			c.Abort()
-			return err
+			return false, err
 		}
-		if !wrote {
+		if err = c.Flush(); err != nil {
 			c.Abort()
-			return nil
 		}
-		err = c.Flush()
-		if err == nil {
-			return nil
-		}
-		c.Abort()
-		if !errors.Is(err, effects.ErrTxnAborted) || attempt >= 20 {
-			return err
-		}
-	}
+		return errors.Is(err, effects.ErrTxnAborted), err
+	})
 }
 
 // Directories map folded names to addresses. A table directory's value is the table's kind followed by its address.

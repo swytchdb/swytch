@@ -68,6 +68,7 @@ func Run(args []string) error {
 		"Max effects-engine memory (e.g. 256mb, 4gb)")
 	dataDir := fs.String("data-dir", "",
 		"Directory for local restart recovery (empty = memory-only; writes sync asynchronously)")
+	forceStart := fs.Bool("force-start", false, "attempt recovery of an existing participant after an unclean shutdown (checkpoint may be stale)")
 
 	// Telemetry
 	noTelemetry := fs.Bool("no-telemetry", false, "Disable anonymous usage telemetry")
@@ -135,6 +136,7 @@ func Run(args []string) error {
 		MemoryLimit:        maxMemoryBytes,
 		MemoryLimitPercent: maxMemoryPct,
 		DataDir:            *dataDir,
+		ForceStart:         *forceStart,
 		ClusterPassphrase:  *clusterPassphrase,
 		ConnectionSecret:   *cloudSecret,
 		JoinAddr:           *joinAddr,

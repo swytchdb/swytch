@@ -61,7 +61,7 @@ func writeSequence(c *effects.Context, node *graph.Node[*graph.Composite], next 
 // PeekNextAutoIncrementValue implements sql.AutoIncrementGetter.
 func (t *Table) PeekNextAutoIncrementValue(ctx *sql.Context) (uint64, error) {
 	var next uint64
-	err := t.db.store.retry(func(c *effects.Context) (bool, error) {
+	err := t.db.store.retry(ctx, func(c *effects.Context) (bool, error) {
 		var err error
 		_, next, err = readSequence(c, t.def.addr)
 		return false, err
@@ -139,7 +139,7 @@ func (t *Table) allocateSequence(ctx *sql.Context, block *sequenceBlock, want ui
 		size = max(1, min(256, block.size*2))
 	}
 	var out, end, firstUnused uint64
-	err := t.db.store.retry(func(c *effects.Context) (bool, error) {
+	err := t.db.store.retry(ctx, func(c *effects.Context) (bool, error) {
 		node, next, err := readSequence(c, t.def.addr)
 		if err != nil {
 			return false, err

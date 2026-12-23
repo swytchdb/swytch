@@ -45,6 +45,7 @@ type EffectsConfig struct {
 	MemoryLimit        int64
 	MemoryLimitPercent float64
 	DataDir            string
+	ForceStart         bool
 	Compress           bool
 	Port               int // main Redis port, used to compute default ClusterPort
 }
@@ -53,6 +54,7 @@ type EffectsConfig struct {
 func RegisterEffectsFlags(fs *flag.FlagSet) *EffectsConfig {
 	cfg := &EffectsConfig{}
 	fs.StringVar(&cfg.DataDir, "data-dir", "", "Directory for local restart recovery (empty = memory-only; writes sync asynchronously)")
+	fs.BoolVar(&cfg.ForceStart, "force-start", false, "attempt recovery of an existing participant after an unclean shutdown (checkpoint may be stale)")
 	fs.StringVar(&cfg.ClusterPassphrase, "cluster-passphrase", "", "Shared passphrase for cluster mTLS (generate with: swytch gen-passphrase)")
 	fs.StringVar(&cfg.Cloud, "cloud", "", "Swytch Cloud connection secret (generate with: swytch gen-passphrase --cloud); derives cluster identity and discovers peers via cloud, so it replaces --cluster-passphrase and --join")
 	fs.StringVar(&cfg.JoinAddr, "join", "", "DNS name to resolve for cluster peer discovery")
@@ -91,6 +93,7 @@ func InitializeEffects(cfg *EffectsConfig) error {
 		MemoryLimit:        cfg.MemoryLimit,
 		MemoryLimitPercent: cfg.MemoryLimitPercent,
 		DataDir:            cfg.DataDir,
+		ForceStart:         cfg.ForceStart,
 		ClusterPassphrase:  cfg.ClusterPassphrase,
 		ConnectionSecret:   cfg.Cloud,
 		JoinAddr:           cfg.JoinAddr,
@@ -256,6 +259,7 @@ func EffectsUsage() string {
 Local durability:
   --data-dir=<path>            Directory for local restart recovery (default: memory-only;
                                 writes sync asynchronously)
+  --force-start                Attempt recovery after an unclean shutdown (checkpoint may be stale)
 
 Cluster options:
   --cluster-passphrase=<pass>   Shared passphrase for cluster mTLS (generate with: swytch gen-passphrase)

@@ -29,6 +29,7 @@ import (
 	pb "github.com/swytchdb/engine/cluster/proto"
 	"github.com/swytchdb/engine/effects"
 	"github.com/swytchdb/engine/graph"
+	"github.com/swytchdb/engine/keytrie"
 )
 
 // txn is one SQL transaction: one engine Context, whose transaction makes every row, index and catalog change of
@@ -132,7 +133,8 @@ func read(c *effects.Context, policy IsolationPolicy, tag, addr string) (*pb.Red
 }
 
 func addressed(addr string) *pb.Effect {
-	return &pb.Effect{Key: []byte(wireKey(addr)), IKey: []byte(addr)}
+	address := []byte(addr)
+	return &pb.Effect{Key: keytrie.WireKeyBytes(address), IKey: address}
 }
 
 // observeAll records that the transaction depends on the whole value at addr.

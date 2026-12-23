@@ -23,6 +23,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"math/rand/v2"
 	"strings"
 	"time"
@@ -94,7 +95,85 @@ func (h retryHandler) ComStmtExecute(ctx context.Context, c *mysql.Conn, p *mysq
 	})
 }
 
-const maxCommandRetries = 20
+const maxTxnRetries = 32
+
+// retryTransaction owns the retry budget and timing. Each caller decides
+// whether its failed attempt is safe to replay.
+func retryTransaction(ctx context.Context, cmd *attempt, run func(retries int) (bool, error)) error {
+	var competitors map[string]int
+	for retries := 0; ; retries++ {
+		again, err := run(retries)
+		if err == nil {
+			return nil
+		}
+		// GMS translates the engine error before the wire handler sees it.
+		cause := err
+		if cmd != nil && cmd.cause != nil {
+			cause = cmd.cause
+		}
+		var detail *effects.TxnAbortError
+		if errors.As(cause, &detail) && detail.CompetingTxn != "" {
+			if competitors == nil {
+				competitors = make(map[string]int)
+			}
+			competitors[detail.CompetingTxn]++
+		}
+		if !again || retries >= maxTxnRetries || ctx.Err() != nil {
+			stop := "not_retryable"
+			switch {
+			case ctx.Err() != nil:
+				stop = ctx.Err().Error()
+			case !again && cmd != nil && cmd.stop != "":
+				stop = cmd.stop
+			case again:
+				stop = "retry_limit"
+			}
+			logSerializationFailure(cmd, cause, detail, competitors, retries, stop)
+			return err
+		}
+		// Full jitter with a window that doubles from 1 ms to 32 ms.
+		window := time.Millisecond << min(retries, 5)
+		select {
+		case <-ctx.Done():
+			logSerializationFailure(cmd, cause, detail, competitors, retries, ctx.Err().Error())
+			return err
+		case <-time.After(rand.N(window)):
+		}
+	}
+}
+
+// Emit once on terminal failure. A successful replay stays silent. The
+// histogram includes only identified competitors and is bounded by the budget.
+func logSerializationFailure(cmd *attempt, cause error, detail *effects.TxnAbortError, competitors map[string]int, retries int, stop string) {
+	reason := "transaction_aborted"
+	switch {
+	case errors.Is(cause, effects.ErrTxnAmbiguous):
+		reason = "outcome_unknown"
+	case !errors.Is(cause, effects.ErrTxnAborted):
+		return
+	case detail != nil:
+		reason = detail.Reason
+	}
+	attrs := []any{"reason", reason, "stop", stop, "attempts", retries + 1, "retries", retries}
+	if cmd != nil {
+		attrs = append(attrs, "connection_id", cmd.connectionID)
+	} else {
+		attrs = append(attrs, "scope", "store")
+	}
+	if detail != nil {
+		attrs = append(attrs, "stage", detail.Stage, "txn", detail.TxnID)
+		if detail.Evidence != (effects.Tip{}) {
+			attrs = append(attrs, "evidence", detail.Evidence)
+		}
+		if detail.CompetingTxn != "" {
+			attrs = append(attrs, "competing_txn", detail.CompetingTxn)
+		}
+	}
+	if len(competitors) > 0 {
+		attrs = append(attrs, "competitor_counts", competitors)
+	}
+	slog.Warn("mysql transaction failed", attrs...)
+}
 
 type attemptKey struct{}
 
@@ -106,6 +185,9 @@ type attempt struct {
 	retry                         bool
 	buffer                        bool
 	commitErr                     error
+	cause                         error
+	connectionID                  uint32
+	stop                          string
 	rowCount, foundRows, insertID int64
 	insertUUID                    any
 }
@@ -127,30 +209,48 @@ func (a *attempt) begin(ctx *sql.Context, t *txn) {
 }
 
 func (a *attempt) failedCommit(ctx *sql.Context, t *txn, err error) {
+	a.cause = err
+	a.connectionID = ctx.Session.ID()
 	ambiguous := errors.Is(err, effects.ErrTxnAmbiguous)
-	if a.tx != t || ctx.GetIgnoreAutoCommit() || (!ambiguous && !errors.Is(err, effects.ErrTxnAborted)) {
+	if a.tx != t || ctx.GetIgnoreAutoCommit() {
+		a.stop = "explicit_transaction"
+		return
+	}
+	if !ambiguous && !errors.Is(err, effects.ErrTxnAborted) {
 		return
 	}
 	auto, modeErr := plan.IsSessionAutocommit(ctx)
-	if modeErr != nil || !auto {
+	if modeErr != nil {
+		a.stop = "autocommit_unknown"
+		return
+	}
+	if !auto {
+		a.stop = "autocommit_off"
 		return
 	}
 	// An uncertain certification cannot have committed a SQL change for
 	// a pure read. Discard its rows and execute against a fresh snapshot.
 	stmt, _, parseErr := sqlparser.ParseOneWithOptions(ctx, ctx.Query(), sql.LoadSqlMode(ctx).ParserOptions())
 	if parseErr != nil {
+		a.stop = "statement_parse_failed"
 		return
 	}
 	if _, read := stmt.(sqlparser.SelectStatement); read {
 		if t.wrote {
+			a.stop = "read_with_writes"
 			return
 		}
 		if !replayable(stmt) {
+			a.stop = "unsafe_replay"
 			a.commitErr = errors.New("read certification failed; statement may have side effects")
 			return
 		}
 		a.commitErr = sql.ErrLockDeadlock.New("read certification failed")
-	} else if ambiguous || !replayable(stmt) {
+	} else if ambiguous {
+		a.stop = "ambiguous_write"
+		return
+	} else if !replayable(stmt) {
+		a.stop = "unsafe_replay"
 		return
 	}
 	if ctx.Err() != nil {
@@ -237,7 +337,10 @@ func retryCommand(ctx context.Context, send mysql.ResultSpoolFn, run func(contex
 	}
 	var a attempt
 	ctx = context.WithValue(ctx, attemptKey{}, &a)
-	for retries := 0; ; retries++ {
+	return retryTransaction(ctx, &a, func(retries int) (bool, error) {
+		if retries > 0 && span != nil {
+			span.AddEvent("autocommit.retry")
+		}
 		a = attempt{traceCtx: traceCtx}
 		var batches []resultBatch
 		sent := false
@@ -257,33 +360,20 @@ func retryCommand(ctx context.Context, send mysql.ResultSpoolFn, run func(contex
 		if err == nil {
 			err = a.commitErr
 		}
-		if err == nil {
-			if a.buffer && len(batches) != 0 {
-				return errors.New("autocommit result was not certified")
+		if err != nil {
+			if sent {
+				a.stop = "response_started"
 			}
-			for _, b := range batches {
-				if err := send(b.result, b.more); err != nil {
-					return err
-				}
-			}
-			return nil
+			return !sent && a.retry, err
 		}
-		if sent || !a.retry || retries >= maxCommandRetries || ctx.Err() != nil {
-			return err
+		if a.buffer && len(batches) != 0 {
+			return false, errors.New("autocommit result was not certified")
 		}
-		if span != nil {
-			span.AddEvent("autocommit.retry")
-		}
-		batches = nil
-		// Break up repeated collisions between writers of the same row.
-		// Leave the first retry immediate and cap the delay at 512ms.
-		if retries > 0 {
-			window := time.Millisecond << min(retries-1, 9)
-			select {
-			case <-ctx.Done():
-				return err
-			case <-time.After(rand.N(window)):
+		for _, b := range batches {
+			if err := send(b.result, b.more); err != nil {
+				return false, err
 			}
 		}
-	}
+		return false, nil
+	})
 }

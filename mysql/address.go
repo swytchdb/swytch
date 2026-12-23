@@ -40,9 +40,6 @@ var rootAddress = keytrie.InternalKey("__swytch_mysql", "")
 
 func at(owner, path string) string { return keytrie.InternalKey(owner, path) }
 
-// wireKey is the externally visible form of an address, which effects carry alongside the address itself.
-func wireKey(addr string) string { return keytrie.WireKey(addr) }
-
 // databasesAddress is the directory of databases: folded name -> database address.
 var databasesAddress = at(rootAddress, "databases")
 

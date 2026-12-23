@@ -119,6 +119,9 @@ func (s *Session) CommitTransaction(ctx *sql.Context, tx sql.Transaction) error 
 			a.commitErr = failure
 			a.failedCommit(ctx, t, err)
 			failure = a.commitErr
+		} else if a != nil {
+			// COMMIT can finish a transaction opened by a previous command.
+			a.cause, a.connectionID, a.stop = err, ctx.Session.ID(), "explicit_transaction"
 		}
 		// Detach the ended transaction so the next attempt starts fresh.
 		ctx.SetTransaction(nil)
@@ -175,10 +178,25 @@ func (s *Session) ReleaseSavepoint(ctx *sql.Context, tx sql.Transaction, name st
 }
 
 // CommandBegin implements sql.LifecycleAwareSession.
-func (s *Session) CommandBegin() error { return nil }
+func (s *Session) CommandBegin() error {
+	if s.store.commands.TryRLock() {
+		if !s.store.stopping {
+			return nil
+		}
+		s.store.commands.RUnlock()
+	}
+	return errors.New("MySQL server shutting down")
+}
 
 // CommandEnd implements sql.LifecycleAwareSession.
-func (s *Session) CommandEnd() {}
+func (s *Session) CommandEnd() { s.store.commands.RUnlock() }
+
+// Quiesce drains active commands and rejects further work on existing connections.
+func (s *Store) Quiesce() {
+	s.commands.Lock()
+	s.stopping = true
+	s.commands.Unlock()
+}
 
 // SessionEnd implements sql.LifecycleAwareSession. GMS never rolls back a disconnected client's transaction itself.
 func (s *Session) SessionEnd() {

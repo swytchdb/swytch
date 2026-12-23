@@ -62,6 +62,7 @@ func run() (err error) {
 	flag.IntVar(&cfg.ClusterPort, "cluster-port", 7380, "QUIC cluster port")
 	flag.StringVar(&cfg.AdvertiseAddr, "advertise-addr", "", "address advertised to peers (host:port)")
 	flag.StringVar(&cfg.DataDir, "data-dir", "", "engine disk tier directory")
+	flag.BoolVar(&cfg.ForceStart, "force-start", false, "attempt recovery of an existing participant after an unclean shutdown (checkpoint may be stale)")
 	memoryLimitMB := flag.Int64("memory-limit-mb", 0, "resident cache budget of the engine in MiB; 0 is unbounded")
 	pprofAddr := flag.String("pprof", "", "serve net/http/pprof on this address (development only)")
 	endpoint := flag.String("otel-endpoint", "", "OTLP HTTP trace collector (host:port); empty disables tracing")
@@ -91,6 +92,13 @@ func run() (err error) {
 	defer func() {
 		err = errors.Join(err, rt.Stop())
 	}()
+	// Stop signal-driven syncs before closing the engine.
+	var syncStorage func() error
+	if cfg.DataDir != "" {
+		syncStorage = rt.Engine.SyncStorage
+	}
+	stopSignals := watchSignals(ctx, syncStorage)
+	defer stopSignals()
 	if *endpoint != "" {
 		shutdown := tracing.Init(ctx, tracing.Config{Endpoint: *endpoint, Insecure: *insecure, ServiceName: "swytch-mysql", NodeID: uint64(rt.Engine.NodeID())})
 		stopTracing := func() {
@@ -132,6 +140,7 @@ func run() (err error) {
 	if err != nil {
 		return err
 	}
+	defer store.Quiesce()
 	done := make(chan error, 1)
 	go func() { done <- server.Start() }()
 	select {

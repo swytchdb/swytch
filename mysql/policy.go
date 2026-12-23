@@ -40,15 +40,14 @@ const (
 // transaction's read view lasts. Policies are static: a session selects one, and nothing changes it while it runs.
 type IsolationPolicy struct {
 	Name string
-	// Observations maps a read site's tag to whether that read is observed. A tag that isn't listed is observed.
+	// Observations lists the read sites to certify. A nil map observes every site.
 	Observations map[string]bool
 	MVCC         MVCCPolicy
 }
 
 // Observe reports whether the read site tag emits a transactional observation under this policy.
 func (p IsolationPolicy) Observe(tag string) bool {
-	observe, exists := p.Observations[tag]
-	return !exists || observe
+	return p.Observations == nil || p.Observations[tag]
 }
 
 // The read sites of the storage adapter. Every semantic read has its own tag, even where two sites call the same
@@ -83,6 +82,8 @@ const (
 	tagUniqueCheck = "unique.check"
 	// tagRowLocate is finding the stored row that a statement names by value.
 	tagRowLocate = "row.locate"
+	// tagForeignKeyCheck protects the foreign key definitions used for constraint enforcement.
+	tagForeignKeyCheck = "foreign_key.check"
 	// tagDefinitionList is enumerating stored definitions (views, triggers, routines, events).
 	tagDefinitionList = "definition.list"
 	// tagDefinitionLookup is resolving a stored definition by name.
@@ -98,10 +99,11 @@ var (
 		// Ordinary reads use the pinned view. Keep explicit observations for
 		// writes, constraint checks, and definitions used to enforce them.
 		Observations: map[string]bool{
-			tagDatabaseRecord:  false,
-			tagTableSchemaRead: false,
-			tagRowScan:         false,
-			tagRowLookup:       false,
+			tagTableSchemaWrite: true,
+			tagRowWrite:         true,
+			tagRowLocate:        true,
+			tagUniqueCheck:      true,
+			tagForeignKeyCheck:  true,
 		},
 	}
 	PolicyReadCommitted   = IsolationPolicy{Name: "READ-COMMITTED", MVCC: MVCCPerStatement}

@@ -20,10 +20,13 @@
 package mysql
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"strings"
 	"testing"
@@ -86,6 +89,58 @@ func TestAutocommitReexecutesAfterConflict(t *testing.T) {
 			b.expect("SELECT v FROM t", tc.want)
 		})
 	}
+}
+
+func TestAutocommitAbortDiagnostic(t *testing.T) {
+	a, b := setupTwo(t, "CREATE TABLE t (id INT PRIMARY KEY, v INT)", "INSERT INTO t VALUES (1, 0)")
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
+
+	const q = "UPDATE t SET v=123456 WHERE id=1"
+	err := retryCommand(t.Context(), func(*sqltypes.Result, bool) error {
+		t.Fatal("sent a result for a failed update")
+		return nil
+	}, func(ctx context.Context, _ mysql.ResultSpoolFn) error {
+		c := a.ctx.WithContext(ctx).WithQuery(q)
+		_, it, _, err := a.s.engine.Query(c, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := it.Next(c); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := it.Next(c); err != io.EOF {
+			t.Fatalf("expected EOF, got %v", err)
+		}
+		b.exec("UPDATE t SET v=v+1 WHERE id=1")
+		return it.Close(c)
+	})
+	if err == nil || !sql.ErrLockDeadlock.Is(err) {
+		t.Fatalf("client error: %v", err)
+	}
+	var messages []map[string]any
+	for dec := json.NewDecoder(&logs); dec.More(); {
+		var m map[string]any
+		if err := dec.Decode(&m); err != nil {
+			t.Fatal(err)
+		}
+		if m["msg"] == "mysql transaction failed" {
+			messages = append(messages, m)
+		}
+	}
+	if len(messages) != 1 {
+		t.Fatalf("got %d terminal warnings", len(messages))
+	}
+	m := messages[0]
+	counts, _ := m["competitor_counts"].(map[string]any)
+	if m["stop"] != "retry_limit" || m["attempts"] != float64(33) || m["retries"] != float64(32) ||
+		m["txn"] == nil || m["stage"] == nil || m["reason"] == nil || len(counts) != 33 ||
+		counts[fmt.Sprint(m["competing_txn"])] != float64(1) || strings.Contains(fmt.Sprint(m), "UPDATE t") {
+		t.Fatalf("unexpected abort diagnostic: %v", m)
+	}
+	b.expect("SELECT v FROM t", "[33]")
 }
 
 func TestAutocommitRetryEligibility(t *testing.T) {
@@ -256,7 +311,7 @@ func TestAutocommitRetryStops(t *testing.T) {
 		name string
 		want int
 	}{
-		{"sent", 1}, {"canceled", 1}, {"exhausted", maxCommandRetries + 1}, {"ordinary error", 1},
+		{"sent", 1}, {"canceled", 1}, {"exhausted", 33}, {"ordinary error", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())

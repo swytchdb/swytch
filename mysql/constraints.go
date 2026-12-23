@@ -76,7 +76,7 @@ func (d *Database) foreignKeys(ctx *sql.Context, keep func(sql.ForeignKeyConstra
 			if err != nil {
 				return err
 			}
-			if err := observe(c, t.policy, tagDefinitionList, string(e.Value)); err != nil {
+			if err := observe(c, t.policy, tagForeignKeyCheck, string(e.Value)); err != nil {
 				return err
 			}
 			if fk := decodeForeignKey(d.Name(), node.Value()); keep(fk) {
