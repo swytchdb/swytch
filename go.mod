@@ -3,8 +3,8 @@ module github.com/swytchdb/swytch
 go 1.27.0
 
 require (
-	github.com/jackc/pgx/v5 v5.13.0
-	github.com/jeroenrinzema/psql-wire v0.20.0
+	github.com/jackc/pgx/v5 v5.14.1
+	github.com/jeroenrinzema/psql-wire v0.20.1
 	github.com/prometheus/client_golang v1.25.0
 	github.com/puzpuzpuz/xsync/v4 v4.5.2
 	github.com/swytchdb/engine v1.3.1
